@@ -50,7 +50,7 @@ jobs:
 
       # Builds the exact image Render runs — the whole product (Next.js +
       # Python AI worker) must compile and assemble in one container.
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           push: false
