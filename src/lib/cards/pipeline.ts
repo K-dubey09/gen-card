@@ -107,6 +107,36 @@ export async function refundCredits(userId: string, amount: number, description:
   })
 }
 
+/**
+ * Idempotent deck refund (audit N-M4). Never refunds more than `cap` credits
+ * in total for one deck: prior REFUND ledger rows carrying this deck's id are
+ * summed and subtracted first. This makes the partial-refund path (unused
+ * slots) and the failure path (full refund) unable to double-pay the user.
+ */
+async function refundDeckCredits(
+  userId: string,
+  cardSetId: string,
+  cap: number,
+  targetRefund: number,
+  reason: string
+) {
+  const wanted = Math.min(targetRefund, cap)
+  if (wanted <= 0) return
+  const prior = await db.transaction.aggregate({
+    where: {
+      userId,
+      type: 'REFUND',
+      description: { contains: cardSetId },
+    },
+    _sum: { amount: true },
+  })
+  const already = prior._sum.amount ?? 0
+  const remaining = Math.min(wanted, cap - already)
+  if (remaining > 0) {
+    await refundCredits(userId, remaining, `Refund deck ${cardSetId} — ${reason}`)
+  }
+}
+
 // ── Offline demo fallback (never used when a real provider responds) ─────────
 
 function buildMockCards(chunk: string, n: number): SanitizedCard[] {
@@ -304,10 +334,19 @@ export async function generateCardSet(cardSetId: string): Promise<void> {
       cards.push(...buildMockCards(chunks.join('\n\n'), target))
     }
 
-    const actualCost = cards.length * costPerCard
+    // Audit N-M4(1): demo/placeholder decks are FREE. The user paid for real
+    // AI-generated cards — silently billing real credits for offline mock
+    // content was unfair and opaque. A fallback deck costs 0 credits.
+    const actualCost = usedFallback ? 0 : cards.length * costPerCard
     const unused = reserveCost - actualCost
     if (unused > 0) {
-      await refundCredits(cardSet.userId, unused, 'Unused reservation refunded')
+      await refundDeckCredits(
+        cardSet.userId,
+        cardSetId,
+        reserveCost,
+        unused,
+        'unused reservation refunded'
+      )
     }
 
     await db.$transaction(async (tx) => {
@@ -343,7 +382,16 @@ export async function generateCardSet(cardSetId: string): Promise<void> {
     })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Card generation failed'
-    await refundCredits(cardSet.userId, reserveCost, 'Generation failed — full refund')
+    // Audit N-M4(2): idempotent full refund — the ledger check inside
+    // refundDeckCredits subtracts anything an earlier partial refund already
+    // returned for this deck, so the total can never exceed reserveCost.
+    await refundDeckCredits(
+      cardSet.userId,
+      cardSetId,
+      reserveCost,
+      reserveCost,
+      'generation failed — full refund'
+    )
     await db.cardSet.update({
       where: { id: cardSetId },
       data: { status: 'FAILED', error: message },

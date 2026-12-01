@@ -1,20 +1,24 @@
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { ApiError, handle, jsonOk, parseBody } from '@/lib/api'
+import { ApiError, handle, jsonOk, nextPageCursor, paginationQuery, parseBody, readListPagination } from '@/lib/api'
 import { requireUser } from '@/lib/auth'
+import { APP } from '@/lib/config'
 import { chatJSON } from '@/lib/llm'
 import { ROADMAP_SYSTEM_PROMPT, buildRoadmapUserPrompt } from '@/lib/llm/prompts'
 import { sanitizeRoadmap } from '@/lib/cards/schema'
+import { rateLimitRoadmap } from '@/lib/rate-limit'
 
 // GET /api/roadmaps — list the signed-in user's roadmaps (newest first).
-export const GET = handle(async () => {
+export const GET = handle(async (req: Request) => {
   const user = await requireUser()
+  const { limit, cursor } = readListPagination(req, APP.listPage)
   const roadmaps = await db.roadmap.findMany({
     where: { userId: user.id },
     orderBy: { createdAt: 'desc' },
+    ...paginationQuery(limit, cursor),
     include: { cardSet: { select: { id: true, title: true } } },
   })
-  return jsonOk({ roadmaps })
+  return jsonOk({ roadmaps, nextCursor: nextPageCursor(roadmaps, limit) })
 })
 
 const createSchema = z.object({
@@ -24,6 +28,8 @@ const createSchema = z.object({
 // POST /api/roadmaps — build a phased study plan for a READY deck via the LLM.
 export const POST = handle(async (req: Request) => {
   const user = await requireUser()
+  // Free LLM endpoint — throttle per user per hour (audit N-H2).
+  rateLimitRoadmap(user)
   const body = await parseBody(req, createSchema)
 
   const cardSet = await db.cardSet.findFirst({

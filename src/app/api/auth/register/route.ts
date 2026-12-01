@@ -3,6 +3,9 @@ import { db } from '@/lib/db'
 import { ApiError, handle, jsonOk, parseBody } from '@/lib/api'
 import { createSession, hashPassword } from '@/lib/auth'
 import { APP } from '@/lib/config'
+import { rateLimitAuthIp } from '@/lib/rate-limit'
+import { isDisposableEmail } from '@/lib/disposable-emails'
+import { assertPasswordPolicy } from '@/lib/password-policy'
 
 const registerSchema = z.object({
   name: z
@@ -14,9 +17,22 @@ const registerSchema = z.object({
 })
 
 export const POST = handle(async (req: Request) => {
+  // Account-farming protection (audit N-H2): tight per-IP ceilings.
+  rateLimitAuthIp(req, 'register')
   const body = await parseBody(req, registerSchema)
   const email = body.email.trim().toLowerCase()
   const name = body.name.trim()
+
+  // Disposable inboxes exist to farm the welcome credits — reject them.
+  if (isDisposableEmail(email)) {
+    throw new ApiError(
+      400,
+      'Please use a permanent email address — disposable inboxes cannot sign up'
+    )
+  }
+
+  // Complexity + known-breach check (HIBP k-anonymity, fails open offline).
+  await assertPasswordPolicy(body.password)
 
   const existing = await db.user.findUnique({ where: { email } })
   if (existing) {

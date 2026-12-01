@@ -2,6 +2,7 @@ import ZAI from 'z-ai-web-dev-sdk'
 import { db } from '@/lib/db'
 import { ApiError, handle, jsonOk } from '@/lib/api'
 import { requireUser } from '@/lib/auth'
+import { rateLimitCardImage } from '@/lib/rate-limit'
 
 // POST /api/cards/:id/image — generate (or return the cached) AI illustration
 // for a card. Runs on the server only: the SDK is never imported client-side.
@@ -9,6 +10,8 @@ export const POST = handle(
   async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
     const { id } = await params
     const user = await requireUser()
+    // Free 1024x1024 image endpoint — 30 per user per day (audit N-H2).
+    rateLimitCardImage(user)
 
     const card = await db.card.findUnique({
       where: { id },

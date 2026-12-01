@@ -1,0 +1,25 @@
+version: 2
+updates:
+  # Root Next.js application (audit N-L6 — Dependabot re-targeted at the
+  # current repo layout).
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  # Python AI worker
+  - package-ecosystem: "pip"
+    directory: "/mini-services/ai-worker"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  # Keep GitHub Actions current (CI supply-chain hygiene)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"

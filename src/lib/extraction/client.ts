@@ -65,10 +65,23 @@ function workerHeaders(): Record<string, string> {
   return h
 }
 
+function requireWorkerToken(): string {
+  // Audit N-L2: the worker rejects unauthenticated calls, so fail fast with a
+  // clear configuration error instead of a confusing 503 after a round-trip.
+  if (!WORKER_TOKEN) {
+    throw new ApiError(
+      503,
+      'WORKER_TOKEN is not configured — set the same value in the app and AI-worker .env'
+    )
+  }
+  return WORKER_TOKEN
+}
+
 export async function extractPdf(
   buffer: Buffer,
   filename: string
 ): Promise<{ text: string; pageCount: number }> {
+  requireWorkerToken()
   await ensureWorker()
   const form = new FormData()
   form.append(
@@ -98,6 +111,7 @@ export async function extractImage(
   buffer: Buffer,
   filename: string
 ): Promise<{ text: string }> {
+  requireWorkerToken()
   await ensureWorker()
   const form = new FormData()
   form.append(

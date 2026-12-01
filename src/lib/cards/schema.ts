@@ -86,7 +86,15 @@ export type SanitizedCard = {
 }
 
 function clean(s: string, max: number) {
-  return s.replace(/\s+/g, ' ').trim().slice(0, max)
+  return stripLinks(s.replace(/\s+/g, ' ').trim().slice(0, max))
+}
+
+// Audit N-L5: generated card text must never carry links/phone/email-style
+// contact points (a prompt-injected model could try to steer students to
+// external destinations). URLs are replaced with a neutral marker.
+const LINK_PATTERN = /(?:https?:\/\/|www\.)\S+|\b[\w.+-]+@[\w-]+\.[\w.]{2,}\b/gi
+function stripLinks(s: string): string {
+  return s.replace(LINK_PATTERN, '[link removed]').replace(/\s{2,}/g, ' ').trim()
 }
 
 function clampInt(n: number, min: number, max: number, fallback: number) {
@@ -114,7 +122,7 @@ export function sanitizeCard(raw: unknown): SanitizedCard | null {
 
   const title = clean(c.title, 120) || 'Untitled concept'
   const category = clean(c.category, 40) || 'Concept'
-  const explanation = c.explanation.replace(/\s*\n\s*/g, ' ').trim().slice(0, 1500)
+  const explanation = stripLinks(c.explanation.replace(/\s*\n\s*/g, ' ').trim().slice(0, 1500))
 
   let keyPoints = Array.from(
     new Set(c.keyPoints.map((k) => clean(k, 120)).filter((k) => k.length > 2))

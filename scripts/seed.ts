@@ -1,5 +1,12 @@
-// CardMaker seed script — idempotent, safe to run repeatedly.
-// Creates/updates the admin account and a demo student account.
+// CardMaker seed script — idempotent, create-only.
+//
+// Audit N-C1 hardening:
+//   * ADMIN_PASSWORD is REQUIRED — the script refuses to create an admin
+//     with any built-in default password.
+//   * Existing users are NEVER touched (no password/role overwrite), so a
+//     re-run can no longer silently reset a rotated password back to a
+//     documented default.
+//   * The demo student is created only when STUDENT_PASSWORD is provided.
 //
 // Run: bun run scripts/seed.ts
 //
@@ -45,29 +52,28 @@ type SeedResult = {
   created: boolean
 }
 
-async function upsertUser(args: {
+/**
+ * Create-only: if the account already exists it is returned untouched.
+ * Passwords and roles of existing users are never modified by seeding.
+ */
+async function createUserOnce(args: {
   email: string
   password: string
   name: string
   role: 'USER' | 'ADMIN'
   creditsOnCreate: number
 }): Promise<SeedResult> {
-  const passwordHash = await bcrypt.hash(args.password, 10)
   const existing = await db.user.findUnique({ where: { email: args.email } })
-
   if (existing) {
-    await db.user.update({
-      where: { email: args.email },
-      data: { passwordHash, role: args.role },
-    })
     return {
-      email: args.email,
-      role: args.role,
+      email: existing.email,
+      role: existing.role,
       credits: existing.credits,
       created: false,
     }
   }
 
+  const passwordHash = await bcrypt.hash(args.password, 10)
   const created = await db.user.create({
     data: {
       email: args.email,
@@ -86,27 +92,39 @@ async function upsertUser(args: {
 }
 
 async function main(): Promise<void> {
-  const admin = await upsertUser({
+  const adminPassword = process.env.ADMIN_PASSWORD
+  if (!adminPassword) {
+    throw new Error(
+      'ADMIN_PASSWORD is not set — the seed script refuses to create an admin account with a default password. Add ADMIN_PASSWORD to .env (see .env.example).'
+    )
+  }
+
+  const admin = await createUserOnce({
     email: process.env.ADMIN_EMAIL || 'admin@cardmaker.app',
-    password: process.env.ADMIN_PASSWORD || 'ChangeMe123!',
+    password: adminPassword,
     name: 'Admin',
     role: 'ADMIN',
     creditsOnCreate: 100,
   })
   console.log(
-    `${admin.created ? 'Created' : 'Updated'} admin    ${admin.email}  role=${admin.role}  credits=${admin.credits}`
+    `${admin.created ? 'Created' : 'Exists (untouched)'}  admin    ${admin.email}  role=${admin.role}  credits=${admin.credits}`
   )
 
-  const student = await upsertUser({
-    email: 'student@cardmaker.app',
-    password: 'Student123!',
-    name: 'Demo Student',
-    role: 'USER',
-    creditsOnCreate: 25,
-  })
-  console.log(
-    `${student.created ? 'Created' : 'Updated'} student  ${student.email}  role=${student.role}  credits=${student.credits}`
-  )
+  const studentPassword = process.env.STUDENT_PASSWORD
+  if (studentPassword) {
+    const student = await createUserOnce({
+      email: 'student@cardmaker.app',
+      password: studentPassword,
+      name: 'Demo Student',
+      role: 'USER',
+      creditsOnCreate: 25,
+    })
+    console.log(
+      `${student.created ? 'Created' : 'Exists (untouched)'}  student  ${student.email}  role=${student.role}  credits=${student.credits}`
+    )
+  } else {
+    console.log('Skipped   student  (set STUDENT_PASSWORD in .env to create the demo account)')
+  }
 
   console.log('Seed complete.')
 }

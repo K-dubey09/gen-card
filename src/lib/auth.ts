@@ -1,7 +1,7 @@
 import { cookies } from 'next/headers'
 import { SignJWT, jwtVerify } from 'jose'
 import bcrypt from 'bcryptjs'
-import { createHash, randomBytes } from 'crypto'
+import { createHash, randomBytes, randomUUID } from 'crypto'
 import { db } from '@/lib/db'
 import { APP } from '@/lib/config'
 import { ApiError } from '@/lib/api'
@@ -33,11 +33,24 @@ export async function verifyPassword(plain: string, hash: string) {
   return bcrypt.compare(plain, hash)
 }
 
+let insecureCookieWarned = false
+
 function cookieOptions(maxAgeSeconds: number) {
+  // Audit N-L4: the insecure-cookie escape hatch must never silently ride
+  // along into production — warn loudly (once) if it is set there.
+  const forcedInsecure =
+    process.env.NODE_ENV === 'production' &&
+    process.env.FORCE_INSECURE_COOKIE === '1'
+  if (forcedInsecure && !insecureCookieWarned) {
+    insecureCookieWarned = true
+    console.warn(
+      '[auth] FORCE_INSECURE_COOKIE is set in production — session cookies will travel over plain HTTP. Remove it immediately.'
+    )
+  }
   return {
     httpOnly: true,
     sameSite: 'lax' as const,
-    secure: process.env.NODE_ENV === 'production' && process.env.FORCE_INSECURE_COOKIE !== '1',
+    secure: process.env.NODE_ENV === 'production' && !forcedInsecure,
     path: '/',
     maxAge: maxAgeSeconds,
   }
@@ -49,21 +62,19 @@ export async function createSession(userId: string) {
     throw new Error('AUTH_SECRET is not set — add it to .env')
   }
   const expiresAt = new Date(Date.now() + APP.sessionDays * 86_400_000)
-  const session = await db.session.create({
-    // tokenHash is a required column; a placeholder is written here and the
-    // real sha256(token) overwrites it right after signing below.
-    data: { userId, expiresAt, tokenHash: randomBytes(32).toString('hex') },
-  })
+  // Single-statement session create (audit N-Q7): generate the id first,
+  // sign the JWT bound to it, then persist the row with its real token hash.
+  // No placeholder state can be left behind by a mid-way crash.
+  const sessionId = randomUUID()
   const token = await new SignJWT({})
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(userId)
-    .setJti(session.id)
+    .setJti(sessionId)
     .setExpirationTime(Math.floor(expiresAt.getTime() / 1000))
     .sign(secretKey)
 
-  await db.session.update({
-    where: { id: session.id },
-    data: { tokenHash: sha256(token) },
+  await db.session.create({
+    data: { id: sessionId, userId, expiresAt, tokenHash: sha256(token) },
   })
 
   const store = await cookies()
@@ -82,7 +93,25 @@ export async function destroySession() {
       // invalid/expired token — nothing to revoke
     }
   }
+  clearSessionCookie(store)
+}
+
+function clearSessionCookie(store: Awaited<ReturnType<typeof cookies>>) {
   store.set(APP.cookieName, '', cookieOptions(0))
+}
+
+// Revoke every session of a user (audit N-L4): used by "logout everywhere"
+// and by admin role changes, and available for future password changes.
+export async function revokeAllSessions(userId: string) {
+  await db.session.deleteMany({ where: { userId } })
+}
+
+// POST /api/auth/logout-all — sign the user out of every device.
+export async function logoutEverywhere() {
+  const user = await getCurrentUser()
+  if (user) await revokeAllSessions(user.id)
+  const store = await cookies()
+  clearSessionCookie(store)
 }
 
 // Returns the authenticated user or null. Verifies JWT + DB session (revocable).

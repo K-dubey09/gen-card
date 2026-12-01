@@ -16,8 +16,22 @@ export const APP = {
     TXT: 2 * 1024 * 1024,
   },
   maxPasteChars: 120_000,
-  sessionDays: 30,
+  // Sessions live 7 days (was 30) — a stolen cookie has a much smaller window.
+  sessionDays: 7,
   cookieName: 'cardmaker_session',
+  // ── Abuse/DoS guards (audit N-M3 / N-H2) ─────────────────────────────────
+  maxDocumentsPerUser: 50,
+  maxCardSetsPerUser: 200,
+  maxInFlightGenerations: 2,
+  // Only generations started in this window count as "in flight"; older
+  // PENDING/PROCESSING rows are crashed leftovers, not active jobs.
+  inFlightWindowMs: 15 * 60_000,
+  maxJsonBodyBytes: 1_000_000,
+  maxUploadBodyBytes: 25 * 1024 * 1024,
+  listPage: { default: 50, max: 100 },
+  // Fixed origin for Stripe success/cancel URLs (audit N-L1). When set, it
+  // wins over Host/x-forwarded-host headers and kills open-redirect surfaces.
+  publicOrigin: (process.env.APP_PUBLIC_ORIGIN || '').replace(/\/+$/, ''),
   worker: {
     port: Number(process.env.AI_WORKER_PORT || 3030),
     requestTimeoutMs: 60_000,

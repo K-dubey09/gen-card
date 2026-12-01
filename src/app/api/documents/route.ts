@@ -1,15 +1,26 @@
 import { db } from '@/lib/db'
-import { ApiError, handle, jsonOk } from '@/lib/api'
+import {
+  ApiError,
+  assertContentLength,
+  handle,
+  jsonOk,
+  nextPageCursor,
+  paginationQuery,
+  readListPagination,
+} from '@/lib/api'
 import { requireUser } from '@/lib/auth'
 import { APP } from '@/lib/config'
 import { extractImage, extractPdf } from '@/lib/extraction/client'
 
 // GET /api/documents — list the signed-in user's documents (newest first).
-export const GET = handle(async () => {
+// Paginated with a clamped page size (audit N-M3).
+export const GET = handle(async (req: Request) => {
   const user = await requireUser()
+  const { limit, cursor } = readListPagination(req, APP.listPage)
   const documents = await db.document.findMany({
     where: { userId: user.id },
     orderBy: { createdAt: 'desc' },
+    ...paginationQuery(limit, cursor),
     select: {
       id: true,
       title: true,
@@ -21,12 +32,25 @@ export const GET = handle(async () => {
       _count: { select: { cardSets: true } },
     },
   })
-  return jsonOk({ documents })
+  return jsonOk({ documents, nextCursor: nextPageCursor(documents, limit) })
 })
 
 // POST /api/documents — create a document from a PDF/TXT/image upload or pasted text.
 export const POST = handle(async (req: Request) => {
   const user = await requireUser()
+
+  // Storage-quota guard (audit N-M3): a bounded number of documents per user.
+  const docCount = await db.document.count({ where: { userId: user.id } })
+  if (docCount >= APP.maxDocumentsPerUser) {
+    throw new ApiError(
+      403,
+      `Document limit reached (${APP.maxDocumentsPerUser}) — delete an older document first`
+    )
+  }
+
+  // Reject oversized bodies BEFORE buffering (audit N-M3); the reverse proxy
+  // request_body limit is the second layer for chunked uploads.
+  assertContentLength(req, APP.maxUploadBodyBytes)
 
   let form: FormData
   try {

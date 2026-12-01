@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { ApiError, handle, jsonOk, parseBody } from '@/lib/api'
-import { requireAdmin } from '@/lib/auth'
+import { requireAdmin, revokeAllSessions } from '@/lib/auth'
 
 const patchSchema = z.object({
   role: z.enum(['USER', 'ADMIN']).optional(),
@@ -55,6 +55,9 @@ export const PATCH = handle(
         where: { id },
         data: { role: body.role },
       })
+      // Audit N-L4: role changes revoke the target user's sessions so the
+      // old role claim cannot ride on a live cookie anywhere.
+      await revokeAllSessions(id)
     }
 
     return jsonOk({

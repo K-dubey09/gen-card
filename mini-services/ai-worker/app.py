@@ -2,7 +2,8 @@
 
 Clean rewrite of the old gen-card ai-service:
 - binds to 127.0.0.1 only (never 0.0.0.0)
-- optional shared-token auth (X-Worker-Token)
+- REQUIRED shared-token auth (X-Worker-Token); extraction fails closed when
+  WORKER_TOKEN is unset on either side
 - pypdfium2 for PDFs, Tesseract for OCR, PIL preprocessing for photos
 - hard page caps + explicit errors instead of silent truncation
 """
@@ -24,7 +25,15 @@ WORKER_TOKEN = os.environ.get("WORKER_TOKEN", "")
 
 
 def _check_token(x_worker_token: str | None) -> None:
-    if WORKER_TOKEN and x_worker_token != WORKER_TOKEN:
+    # Audit N-L2: token auth is now REQUIRED, fail-closed. Without a shared
+    # token the extraction endpoints refuse to run — even on loopback — so a
+    # stray local process cannot ride the worker.
+    if not WORKER_TOKEN:
+        raise HTTPException(
+            status_code=503,
+            detail="WORKER_TOKEN is not configured — set the same value in the app and worker .env",
+        )
+    if x_worker_token != WORKER_TOKEN:
         raise HTTPException(status_code=401, detail="Invalid worker token")
 
 

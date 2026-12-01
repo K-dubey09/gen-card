@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ApiError, handle, jsonOk, parseBody } from '@/lib/api'
 import { requireUser } from '@/lib/auth'
+import { APP } from '@/lib/config'
 import { createCheckoutSession, paymentsConfigured, resolvePackage } from '@/lib/payments/stripe'
 
 const checkoutSchema = z.object({
@@ -27,10 +28,24 @@ export const POST = handle(async (req: Request) => {
 })
 
 function checkoutOrigin(req: Request): string {
+  // Audit N-L1: x-forwarded-host is attacker-controllable on direct exposure.
+  // 1. APP_PUBLIC_ORIGIN (when configured) always wins — the strict fix.
+  if (APP.publicOrigin) return APP.publicOrigin
+
+  const origin = new URL(req.url).origin
   const forwardedHost = req.headers.get('x-forwarded-host')
-  const forwardedProto = req.headers.get('x-forwarded-proto')
-  if (forwardedHost) {
-    return `${forwardedProto ?? 'https'}://${forwardedHost}`
+  if (!forwardedHost) return origin
+
+  // 2. Only accept the forwarded host when it matches the request's own Host
+  //    (i.e. a proxy merely relayed it). A spoofed x-forwarded-host pointing
+  //    at a different domain is ignored.
+  try {
+    const candidate = new URL(
+      `${req.headers.get('x-forwarded-proto') ?? 'https'}://${forwardedHost}`
+    )
+    if (candidate.host === new URL(origin).host) return candidate.origin
+  } catch {
+    // malformed header — fall through
   }
-  return new URL(req.url).origin
+  return origin
 }
