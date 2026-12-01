@@ -26,9 +26,16 @@ export const APP = {
   // Only generations started in this window count as "in flight"; older
   // PENDING/PROCESSING rows are crashed leftovers, not active jobs.
   inFlightWindowMs: 15 * 60_000,
+  // Hard wall-clock cap for one generation run (data-design v1.2): the
+  // pipeline checks the deadline between LLM calls and races the whole job,
+  // so a hung provider can never hold credits hostage indefinitely. The
+  // janitor reaps anything that outlives this by the in-flight window.
+  generationDeadlineMs: 10 * 60_000,
   maxJsonBodyBytes: 1_000_000,
   maxUploadBodyBytes: 25 * 1024 * 1024,
   listPage: { default: 50, max: 100 },
+  // Admin credit adjustments stay well inside Int range (data integrity).
+  maxCreditsDelta: 1_000_000,
   // Fixed origin for Stripe success/cancel URLs (audit N-L1). When set, it
   // wins over Host/x-forwarded-host headers and kills open-redirect surfaces.
   publicOrigin: (process.env.APP_PUBLIC_ORIGIN || '').replace(/\/+$/, ''),

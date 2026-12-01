@@ -7,6 +7,8 @@ import { APP } from '@/lib/config'
 import { providerLabel } from '@/lib/llm'
 import { generateCardSet } from '@/lib/cards/pipeline'
 import { rateLimitGenerate } from '@/lib/rate-limit'
+import { claimGeneration, releaseGeneration } from '@/lib/generation-registry'
+import { reapStaleGenerations } from '@/lib/janitor'
 
 const generateSchema = z.object({
   numCards: z.number().int('numCards must be an integer').optional(),
@@ -31,6 +33,11 @@ export const POST = handle(
       select: { id: true, title: true },
     })
     if (!document) throw new ApiError(404, 'Document not found')
+
+    // Durability net (data-design v1.2): before counting in-flight jobs,
+    // close out crashed ones (mark FAILED + refund their reservations). This
+    // keeps the quota honest and credits untangled after a restart.
+    await reapStaleGenerations()
 
     // Deck quota + in-flight cap (audit N-M3): bound total decks per user and
     // prevent parallel-generation farming. Only recent PENDING/PROCESSING
@@ -75,9 +82,24 @@ export const POST = handle(
       select: { id: true, status: true },
     })
 
-    // Run the (slow) generation outside the request lifecycle.
+    // In-process concurrency claim (data-design v1.2): closes the
+    // count-then-create race that let a double-click exceed the in-flight
+    // cap. On failure the just-created row is removed so no orphan deck lingers.
+    try {
+      claimGeneration(user.id, cardSet.id)
+    } catch (err) {
+      await db.cardSet.delete({ where: { id: cardSet.id } }).catch(() => {})
+      throw err
+    }
+
+    // Run the (slow) generation outside the request lifecycle; the registry
+    // slot is always released when the job reaches a terminal state.
     after(async () => {
-      await generateCardSet(cardSet.id)
+      try {
+        await generateCardSet(cardSet.id)
+      } finally {
+        releaseGeneration(user.id, cardSet.id)
+      }
     })
 
     return jsonOk({ cardSet }, 202)

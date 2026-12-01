@@ -2,11 +2,15 @@ import { db } from '@/lib/db'
 import { handle, jsonOk, nextPageCursor, paginationQuery, readListPagination } from '@/lib/api'
 import { requireUser } from '@/lib/auth'
 import { APP } from '@/lib/config'
+import { reapStaleGenerations } from '@/lib/janitor'
 
 // GET /api/cardsets — list the signed-in user's decks (newest first).
-// Paginated with a clamped page size (audit N-M3).
+// Paginated with a clamped page size (audit N-M3). The janitor rides along
+// (at most once per minute) so interrupted generations show up as FAILED
+// with their credits refunded instead of spinning forever.
 export const GET = handle(async (req: Request) => {
   const user = await requireUser()
+  await reapStaleGenerations()
   const { limit, cursor } = readListPagination(req, APP.listPage)
   const cardSets = await db.cardSet.findMany({
     where: { userId: user.id },

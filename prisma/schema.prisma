@@ -36,6 +36,8 @@ model Session {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  // Expired-row sweep (createSession prunes these on every login).
+  @@index([expiresAt])
 }
 
 model Document {
@@ -114,13 +116,18 @@ model Roadmap {
 model Transaction {
   id           String   @id @default(cuid())
   userId       String
-  type         String // WELCOME | PURCHASE | USAGE | REFUND | ADMIN_GRANT
+  type         String // WELCOME | PURCHASE | USAGE | REFUND | ADMIN_GRANT | SEED
   amount       Int // signed credits delta
   balanceAfter Int
   description  String?
   stripeId     String?  @unique // checkout session id — idempotency key for grants
+  // Structured grouping key for ledger reconciliation (data-design v1.2):
+  // card-generation reservations/refunds carry the cardSetId here so the
+  // idempotent refund math never depends on free-text description matching.
+  ref          String?
   createdAt    DateTime @default(now())
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([ref])
 }

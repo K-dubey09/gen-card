@@ -10,7 +10,24 @@ import { ApiError } from '@/lib/api'
 const WORKER_TOKEN = process.env.WORKER_TOKEN || ''
 const WORKER_URL = `http://127.0.0.1:${APP.worker.port}`
 
-let startingPromise: Promise<void> | null = null
+// Shared single-flight start (data-design v1.2): concurrent first uploads
+// previously had a window where each spawned its own uvicorn; now every
+// caller awaits the same startup promise.
+let ensurePromise: Promise<void> | null = null
+
+export async function ensureWorker(): Promise<void> {
+  if (await healthy()) return
+  if (!ensurePromise) {
+    ensurePromise = (async () => {
+      // Re-check inside: another caller's spawn may already be healthy.
+      if (await healthy()) return
+      await startWorkerProcess()
+    })().finally(() => {
+      ensurePromise = null
+    })
+  }
+  return ensurePromise
+}
 
 async function healthy(timeoutMs = 1500): Promise<boolean> {
   try {
@@ -40,23 +57,6 @@ function startWorkerProcess(): Promise<void> {
     throw new ApiError(503, 'AI worker failed to start — PDF and image uploads are unavailable')
   }
   return poll()
-}
-
-export async function ensureWorker(): Promise<void> {
-  if (await healthy()) return
-  if (startingPromise) {
-    await startingPromise.catch(() => {})
-    if (await healthy()) {
-      startingPromise = null
-      return
-    }
-  }
-  startingPromise = startWorkerProcess()
-  try {
-    await startingPromise
-  } finally {
-    startingPromise = null
-  }
 }
 
 function workerHeaders(): Record<string, string> {

@@ -55,6 +55,9 @@ type SeedResult = {
 /**
  * Create-only: if the account already exists it is returned untouched.
  * Passwords and roles of existing users are never modified by seeding.
+ * Created accounts get a SEED ledger row so the transaction history always
+ * reconciles with the balance (data-design v1.2: every credit movement is
+ * traceable, including seeded ones).
  */
 async function createUserOnce(args: {
   email: string
@@ -74,14 +77,26 @@ async function createUserOnce(args: {
   }
 
   const passwordHash = await bcrypt.hash(args.password, 10)
-  const created = await db.user.create({
-    data: {
-      email: args.email,
-      name: args.name,
-      passwordHash,
-      role: args.role,
-      credits: args.creditsOnCreate,
-    },
+  const created = await db.$transaction(async (tx) => {
+    const user = await tx.user.create({
+      data: {
+        email: args.email,
+        name: args.name,
+        passwordHash,
+        role: args.role,
+        credits: args.creditsOnCreate,
+      },
+    })
+    await tx.transaction.create({
+      data: {
+        userId: user.id,
+        type: 'SEED',
+        amount: args.creditsOnCreate,
+        balanceAfter: args.creditsOnCreate,
+        description: `Seeded ${args.role.toLowerCase()} account`,
+      },
+    })
+    return user
   })
   return {
     email: created.email,

@@ -22,6 +22,10 @@ import { renderMindMapSvg } from '@/lib/mindmap/renderer'
 // Card generation pipeline: chunking → LLM per chunk → sanitize → dedupe →
 // deterministic SVG → persist. Credits use the reservation pattern:
 // reserve target cost atomically up front, refund the unused difference.
+// Every reservation/refund row carries `ref = cardSetId`, so refund math is
+// reconciled from indexed ledger sums — never from free-text matching.
+// The job itself claims the deck atomically (PENDING → PROCESSING), runs
+// under a hard wall-clock deadline, and any interruption refunds credits.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function chunkText(text: string): string[] {
@@ -77,7 +81,12 @@ export function planCardsPerChunk(total: number, chunkCount: number): number[] {
 
 // ── Credits (atomic reservation) ─────────────────────────────────────────────
 
-export async function reserveCredits(userId: string, amount: number, description: string) {
+export async function reserveCredits(
+  userId: string,
+  amount: number,
+  description: string,
+  ref?: string
+) {
   return db.$transaction(async (tx) => {
     const res = await tx.user.updateMany({
       where: { id: userId, credits: { gte: amount } },
@@ -88,13 +97,18 @@ export async function reserveCredits(userId: string, amount: number, description
     }
     const user = await tx.user.findUniqueOrThrow({ where: { id: userId } })
     await tx.transaction.create({
-      data: { userId, type: 'USAGE', amount: -amount, balanceAfter: user.credits, description },
+      data: { userId, type: 'USAGE', amount: -amount, balanceAfter: user.credits, description, ref },
     })
     return user.credits
   })
 }
 
-export async function refundCredits(userId: string, amount: number, description: string) {
+export async function refundCredits(
+  userId: string,
+  amount: number,
+  description: string,
+  ref?: string
+) {
   if (amount <= 0) return
   await db.$transaction(async (tx) => {
     const user = await tx.user.update({
@@ -102,38 +116,39 @@ export async function refundCredits(userId: string, amount: number, description:
       data: { credits: { increment: amount } },
     })
     await tx.transaction.create({
-      data: { userId, type: 'REFUND', amount, balanceAfter: user.credits, description },
+      data: { userId, type: 'REFUND', amount, balanceAfter: user.credits, description, ref },
     })
   })
 }
 
 /**
- * Idempotent deck refund (audit N-M4). Never refunds more than `cap` credits
- * in total for one deck: prior REFUND ledger rows carrying this deck's id are
- * summed and subtracted first. This makes the partial-refund path (unused
- * slots) and the failure path (full refund) unable to double-pay the user.
+ * Idempotent deck refund (audit N-M4 + data-design v1.2). Reconciles against
+ * the indexed ledger: the total refunded for one deck can never exceed what
+ * was actually reserved for it (the deck's USAGE rows carry ref = cardSetId),
+ * no matter how many times this runs or who calls it (pipeline failure path,
+ * partial-refund path, janitor). Double-pay is impossible by construction.
  */
-async function refundDeckCredits(
+export async function refundDeckCredits(
   userId: string,
   cardSetId: string,
-  cap: number,
   targetRefund: number,
   reason: string
 ) {
-  const wanted = Math.min(targetRefund, cap)
-  if (wanted <= 0) return
-  const prior = await db.transaction.aggregate({
-    where: {
-      userId,
-      type: 'REFUND',
-      description: { contains: cardSetId },
-    },
-    _sum: { amount: true },
-  })
-  const already = prior._sum.amount ?? 0
-  const remaining = Math.min(wanted, cap - already)
+  const [priorUsage, priorRefund] = await Promise.all([
+    db.transaction.aggregate({
+      where: { userId, type: 'USAGE', ref: cardSetId },
+      _sum: { amount: true },
+    }),
+    db.transaction.aggregate({
+      where: { userId, type: 'REFUND', ref: cardSetId },
+      _sum: { amount: true },
+    }),
+  ])
+  const reserved = -(priorUsage._sum.amount ?? 0)
+  const already = priorRefund._sum.amount ?? 0
+  const remaining = Math.min(targetRefund, reserved - already)
   if (remaining > 0) {
-    await refundCredits(userId, remaining, `Refund deck ${cardSetId} — ${reason}`)
+    await refundCredits(userId, remaining, `Refund deck ${cardSetId} — ${reason}`, cardSetId)
   }
 }
 
@@ -179,15 +194,33 @@ function buildMockCards(chunk: string, n: number): SanitizedCard[] {
 
 // ── Main orchestration ───────────────────────────────────────────────────────
 
+/** Thrown when the generation exceeds APP.generationDeadlineMs. */
+export class GenerationDeadlineError extends Error {}
+
 export async function generateCardSet(cardSetId: string): Promise<void> {
   const cardSet = await db.cardSet.findUnique({
     where: { id: cardSetId },
     include: { document: true },
   })
-  if (!cardSet || !cardSet.document) {
-    await db.cardSet.update({ where: { id: cardSetId }, data: { status: 'FAILED', error: 'Source document is missing' } }).catch(() => {})
+  if (!cardSet) return
+  if (!cardSet.document) {
+    await db.cardSet
+      .updateMany({
+        where: { id: cardSetId, status: { in: ['PENDING', 'PROCESSING'] } },
+        data: { status: 'FAILED', error: 'Source document is missing' },
+      })
+      .catch(() => {})
     return
   }
+
+  // Atomic job claim (data-design v1.2): exactly one executor can move the
+  // deck out of PENDING. A second dispatch (double invocation, retry after a
+  // crash race) sees count 0 and returns without touching credits.
+  const claim = await db.cardSet.updateMany({
+    where: { id: cardSetId, status: 'PENDING' },
+    data: { status: 'PROCESSING' },
+  })
+  if (claim.count === 0) return
 
   const target = Math.min(
     APP.maxCardsPerGeneration,
@@ -196,23 +229,40 @@ export async function generateCardSet(cardSetId: string): Promise<void> {
   const costPerCard = APP.creditsPerCard
   const reserveCost = target * costPerCard
 
-  // Fast balance check for a clean 402 before any work.
+  // Fast balance check for a clean failure before any work.
   const owner = await db.user.findUnique({ where: { id: cardSet.userId } })
   if (!owner || owner.credits < reserveCost) {
-    await db.cardSet.update({
-      where: { id: cardSetId },
-      data: { status: 'FAILED', error: `Not enough credits — this generation needs ${reserveCost}` },
-    })
+    await db.cardSet
+      .update({
+        where: { id: cardSetId },
+        data: {
+          status: 'FAILED',
+          error: `Not enough credits — this generation needs ${reserveCost}`,
+        },
+      })
+      .catch(() => {})
     return
   }
-
-  await db.cardSet.update({ where: { id: cardSetId }, data: { status: 'PROCESSING' } })
 
   await reserveCredits(
     cardSet.userId,
     reserveCost,
-    `Reserved for ${target} card(s) — ${cardSet.title}`
+    `Reserved for ${target} card(s) — ${cardSet.title}`,
+    cardSetId
   )
+
+  // Hard wall-clock deadline for the whole run (data-design v1.2): a hung
+  // LLM provider can never hold reserved credits hostage indefinitely. The
+  // workers check between jobs, the whole card phase is raced, and the catch
+  // path below refunds whatever was reserved.
+  const deadline = Date.now() + APP.generationDeadlineMs
+  const checkDeadline = () => {
+    if (Date.now() > deadline) {
+      throw new GenerationDeadlineError(
+        'Generation timed out — the AI service was too slow'
+      )
+    }
+  }
 
   try {
     const text = cardSet.document.textContent
@@ -237,6 +287,7 @@ export async function generateCardSet(cardSetId: string): Promise<void> {
     for (let i = 0; i < chunks.length; i++) {
       const want = Math.min(plan[i], target - jobs.length)
       if (want <= 0) continue
+      checkDeadline()
       let concepts: string[] = []
       try {
         const raw = await chatJSON(
@@ -272,6 +323,7 @@ export async function generateCardSet(cardSetId: string): Promise<void> {
     const llmCardLoose = llmCardsEnvelopeSchema
     const worker = async () => {
       while (cursor < jobs.length) {
+        checkDeadline()
         const idx = cursor++
         const job = jobs[idx]
         try {
@@ -310,9 +362,30 @@ export async function generateCardSet(cardSetId: string): Promise<void> {
         }
       }
     }
-    await Promise.all(
+    // Run the workers under the wall-clock deadline: whichever happens first
+    // (all jobs done or the timer firing) wins the race; the timer is always
+    // cleared so it can never fire after completion.
+    const work = Promise.all(
       Array.from({ length: Math.min(2, Math.max(1, jobs.length)) }, () => worker())
     )
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+    const deadlineRace = new Promise<never>((_, reject) => {
+      deadlineTimer = setTimeout(
+        () =>
+          reject(
+            new GenerationDeadlineError(
+              'Generation timed out — the AI service was too slow'
+            )
+          ),
+        Math.max(1_000, deadline - Date.now())
+      )
+      deadlineTimer.unref?.()
+    })
+    try {
+      await Promise.race([work, deadlineRace])
+    } finally {
+      clearTimeout(deadlineTimer)
+    }
 
     const cards: SanitizedCard[] = []
     const seen = new Set<string>()
@@ -343,7 +416,6 @@ export async function generateCardSet(cardSetId: string): Promise<void> {
       await refundDeckCredits(
         cardSet.userId,
         cardSetId,
-        reserveCost,
         unused,
         'unused reservation refunded'
       )
@@ -381,20 +453,30 @@ export async function generateCardSet(cardSetId: string): Promise<void> {
       })
     })
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Card generation failed'
-    // Audit N-M4(2): idempotent full refund — the ledger check inside
+    const message =
+      err instanceof GenerationDeadlineError
+        ? err.message
+        : err instanceof Error
+          ? err.message
+          : 'Card generation failed'
+    // Audit N-M4(2): idempotent full refund — the ledger reconciliation inside
     // refundDeckCredits subtracts anything an earlier partial refund already
-    // returned for this deck, so the total can never exceed reserveCost.
+    // returned for this deck, so the total can never exceed what was reserved.
     await refundDeckCredits(
       cardSet.userId,
       cardSetId,
       reserveCost,
-      reserveCost,
       'generation failed — full refund'
-    )
-    await db.cardSet.update({
-      where: { id: cardSetId },
-      data: { status: 'FAILED', error: message },
+    ).catch((refundErr: unknown) => {
+      console.error('[pipeline] refund after failure failed:', refundErr)
     })
+    // The deck row may have been deleted mid-generation — never let this
+    // housekeeping failure escape into the after() background job.
+    await db.cardSet
+      .update({
+        where: { id: cardSetId },
+        data: { status: 'FAILED', error: message },
+      })
+      .catch(() => {})
   }
 }

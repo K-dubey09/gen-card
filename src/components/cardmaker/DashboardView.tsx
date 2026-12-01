@@ -75,6 +75,25 @@ export function DashboardView() {
     }
   }, [updateCredits])
 
+  // Workflow consistency (data-design v1.2): while any deck is still
+  // generating, keep the list live so statuses/balances update without a
+  // manual refresh — mirrors the polling the deck view already does.
+  const hasBusyDecks = decks?.some(
+    (d) => d.status === 'PENDING' || d.status === 'PROCESSING'
+  )
+  useEffect(() => {
+    if (!hasBusyDecks) return
+    const timer = setInterval(async () => {
+      try {
+        const res = await api<{ cardSets: DeckSummary[] }>('/api/cardsets')
+        setDecks(res.cardSets)
+      } catch {
+        // Transient network hiccup — keep showing the previous list.
+      }
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [hasBusyDecks])
+
   const cardsGenerated = decks?.reduce((sum, d) => sum + d.cardsGenerated, 0) ?? 0
   const recentDecks = decks?.slice(0, 5) ?? []
 

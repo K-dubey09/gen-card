@@ -84,7 +84,9 @@ export function BillingView() {
         method: 'POST',
         body: JSON.stringify({ packageId }),
       })
-      window.location.href = res.url
+      // Stripe-hosted checkout — navigate (assign, not href mutation, keeps
+      // the react-hooks lint and the compiler happy).
+      window.location.assign(res.url)
       return // navigating away
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 503) {

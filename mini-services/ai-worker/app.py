@@ -12,7 +12,7 @@ import io
 import os
 import re
 
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
 from PIL import Image, ImageOps
 
 app = FastAPI(title="CardMaker AI worker", version="1.0.0")
@@ -37,6 +37,22 @@ def _check_token(x_worker_token: str | None) -> None:
         raise HTTPException(status_code=401, detail="Invalid worker token")
 
 
+def _check_content_length(request: Request, max_file_bytes: int, kind: str) -> None:
+    # Data-design v1.2: reject oversized uploads BEFORE buffering the body.
+    # The old code read the whole upload into memory first and checked after;
+    # a local attacker with the token could spike memory with a huge body.
+    # Multipart encoding adds boundary/header overhead, hence the 1 MB slack.
+    raw = request.headers.get("content-length")
+    if not raw:
+        return
+    try:
+        declared = int(raw)
+    except ValueError:
+        return
+    if declared > max_file_bytes + 1_000_000:
+        raise HTTPException(status_code=413, detail=f"{kind} upload is too large")
+
+
 def _normalize(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"[ \t]+", " ", text)
@@ -58,10 +74,12 @@ def health() -> dict:
 
 @app.post("/extract/pdf")
 async def extract_pdf(
+    request: Request,
     file: UploadFile = File(...),
     x_worker_token: str | None = Header(default=None),
 ) -> dict:
     _check_token(x_worker_token)
+    _check_content_length(request, MAX_PDF_BYTES, "PDF")
     data = await file.read()
     if len(data) > MAX_PDF_BYTES:
         raise HTTPException(status_code=413, detail="PDF is larger than 20 MB")
@@ -100,10 +118,12 @@ async def extract_pdf(
 
 @app.post("/extract/image")
 async def extract_image(
+    request: Request,
     file: UploadFile = File(...),
     x_worker_token: str | None = Header(default=None),
 ) -> dict:
     _check_token(x_worker_token)
+    _check_content_length(request, MAX_IMAGE_BYTES, "Image")
     data = await file.read()
     if len(data) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="Image is larger than 10 MB")

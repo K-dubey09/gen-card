@@ -73,6 +73,11 @@ export async function createSession(userId: string) {
     .setExpirationTime(Math.floor(expiresAt.getTime() / 1000))
     .sign(secretKey)
 
+  // Housekeeping (data-design v1.2): expired rows would otherwise accumulate
+  // forever; logins are the natural low-frequency sweep point and the
+  // expiresAt index keeps this cheap.
+  await db.session.deleteMany({ where: { expiresAt: { lt: new Date() } } })
+
   await db.session.create({
     data: { id: sessionId, userId, expiresAt, tokenHash: sha256(token) },
   })
@@ -115,6 +120,8 @@ export async function logoutEverywhere() {
 }
 
 // Returns the authenticated user or null. Verifies JWT + DB session (revocable).
+// The session row and its user are fetched in ONE query (data-design v1.2):
+// every authenticated request previously paid two round trips.
 export async function getCurrentUser(): Promise<SessionUser | null> {
   if (!process.env.AUTH_SECRET) return null
   const store = await cookies()
@@ -126,13 +133,16 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
     const userId = payload.sub as string | undefined
     if (!sessionId || !userId) return null
 
-    const session = await db.session.findUnique({ where: { id: sessionId } })
+    const session = await db.session.findUnique({
+      where: { id: sessionId },
+      include: { user: true },
+    })
     if (!session || session.userId !== userId || session.expiresAt < new Date()) {
       return null
     }
     if (session.tokenHash !== sha256(token)) return null
 
-    const user = await db.user.findUnique({ where: { id: userId } })
+    const user = session.user
     if (!user) return null
     return {
       id: user.id,

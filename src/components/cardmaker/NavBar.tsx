@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import {
   ChevronRight,
   Coins,
+  KeyRound,
   LayoutDashboard,
   Layers,
   Library,
@@ -27,6 +28,7 @@ import {
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { api } from '@/lib/client-api'
 import { useAppStore, type View } from '@/lib/store'
+import { ChangePasswordDialog } from '@/components/cardmaker/ChangePasswordDialog'
 
 const LINKS: Array<{ view: View; label: string; icon: typeof LayoutDashboard }> = [
   { view: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -44,6 +46,12 @@ export function NavBar() {
   const setActiveRoadmapId = useAppStore((s) => s.setActiveRoadmapId)
   const reset = useAppStore((s) => s.reset)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [pwOpen, setPwOpen] = useState(false)
+
+  const openPasswordDialog = () => {
+    setMenuOpen(false)
+    setPwOpen(true)
+  }
 
   const go = (next: View) => {
     if (next === 'new') setActiveDocumentId(null)
@@ -132,6 +140,9 @@ export function NavBar() {
                   <ShieldCheck aria-hidden="true" /> Admin console
                 </DropdownMenuItem>
               )}
+              <DropdownMenuItem onClick={openPasswordDialog}>
+                <KeyRound aria-hidden="true" /> Change password
+              </DropdownMenuItem>
               <DropdownMenuItem onClick={signOut}>
                 <LogOut aria-hidden="true" /> Sign out
               </DropdownMenuItem>
@@ -187,6 +198,13 @@ export function NavBar() {
               </button>
             )}
             <button
+              onClick={openPasswordDialog}
+              className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium transition hover:bg-accent"
+            >
+              <KeyRound className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+              Change password
+            </button>
+            <button
               onClick={signOut}
               className="mt-2 flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium text-destructive transition hover:bg-accent"
             >
@@ -203,6 +221,8 @@ export function NavBar() {
           </button>
         </SheetContent>
       </Sheet>
+
+      <ChangePasswordDialog open={pwOpen} onOpenChange={setPwOpen} />
     </header>
   )
 }

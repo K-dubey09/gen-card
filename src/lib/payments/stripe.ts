@@ -96,6 +96,16 @@ export async function grantCreditsIdempotent(
     // Unique-constraint race on concurrent webhook deliveries → treat as done.
     const code = (err as { code?: string })?.code
     if (code === 'P2002') return false
+    // Durability (data-design v1.2): if the buyer no longer exists (account
+    // deleted between checkout creation and webhook delivery), ack the event
+    // instead of failing it — returning an error would make Stripe retry a
+    // permanently-dead delivery forever (poison queue).
+    if (code === 'P2025') {
+      console.error(
+        `[payments] webhook grant skipped — user ${userId} no longer exists (stripe session ${stripeId})`
+      )
+      return false
+    }
     throw err
   }
 }

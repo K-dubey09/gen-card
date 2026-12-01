@@ -2,12 +2,17 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { ApiError, handle, jsonOk, parseBody } from '@/lib/api'
 import { requireAdmin, revokeAllSessions } from '@/lib/auth'
+import { APP } from '@/lib/config'
 
 const patchSchema = z.object({
   role: z.enum(['USER', 'ADMIN']).optional(),
   creditsDelta: z
     .number()
     .int('creditsDelta must be an integer')
+    // Data integrity (data-design v1.2): keep balances well inside Int range
+    // no matter what an admin account does.
+    .min(-APP.maxCreditsDelta, 'creditsDelta is out of range')
+    .max(APP.maxCreditsDelta, 'creditsDelta is out of range')
     .optional(),
   reason: z.string().max(200).optional(),
 })
