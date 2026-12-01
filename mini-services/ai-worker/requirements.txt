@@ -2,5 +2,5 @@ fastapi>=0.115
 uvicorn>=0.30
 pypdfium2>=5.0
 pytesseract>=0.3.13
-Pillow>=10.0
+Pillow>=13.0.0
 python-multipart>=0.0.9
