@@ -9,6 +9,11 @@ import { ApiError } from '@/lib/api'
 
 const WORKER_TOKEN = process.env.WORKER_TOKEN || ''
 const WORKER_URL = `http://127.0.0.1:${APP.worker.port}`
+// Worker source dir. The standalone Next.js server chdirs into its own bundle
+// directory, so process.cwd() is not stable across hosts — the single-server
+// Docker image pins it via WORKER_DIR; dev falls back to the repo layout.
+const WORKER_DIR =
+  process.env.WORKER_DIR || path.join(process.cwd(), 'mini-services', 'ai-worker')
 
 // Shared single-flight start (data-design v1.2): concurrent first uploads
 // previously had a window where each spawned its own uvicorn; now every
@@ -41,11 +46,10 @@ async function healthy(timeoutMs = 1500): Promise<boolean> {
 }
 
 function startWorkerProcess(): Promise<void> {
-  const dir = path.join(process.cwd(), 'mini-services', 'ai-worker')
   const child = spawn(
-    'python3',
+    APP.worker.pythonBin,
     ['-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', String(APP.worker.port)],
-    { cwd: dir, detached: true, stdio: 'ignore' }
+    { cwd: WORKER_DIR, detached: true, stdio: 'ignore' }
   )
   child.unref()
   const deadline = Date.now() + APP.worker.startTimeoutMs

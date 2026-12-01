@@ -40,6 +40,23 @@ jobs:
           ADMIN_PASSWORD: ci-dummy
         run: npm run build
 
+  docker:
+    name: docker image build (deploy artifact)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Builds the exact image Render runs — the whole product (Next.js +
+      # Python AI worker) must compile and assemble in one container.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
   secrets:
     name: secret scan (gitleaks)
     runs-on: ubuntu-latest

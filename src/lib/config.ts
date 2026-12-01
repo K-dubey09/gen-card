@@ -43,6 +43,11 @@ export const APP = {
     port: Number(process.env.AI_WORKER_PORT || 3030),
     requestTimeoutMs: 60_000,
     startTimeoutMs: 20_000,
+    // Interpreter used to spawn the AI worker. Plain `python3` in dev; the
+    // single-server Docker image (Render) points this at the isolated venv
+    // (/opt/worker-venv/bin/python) because Debian's system python is PEP 668
+    // externally-managed and has no fastapi/pypdfium2 installed.
+    pythonBin: process.env.WORKER_PYTHON_BIN || 'python3',
   },
 } as const
 

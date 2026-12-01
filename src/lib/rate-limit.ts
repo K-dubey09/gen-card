@@ -22,11 +22,17 @@ function sweepExpired(now: number) {
   }
 }
 
-// Best-effort client IP. Behind Caddy the real client IP arrives in
-// x-forwarded-for (Caddy strips untrusted inbound values and sets its own).
+// Best-effort client IP. Single-server deployments (Render, Fly, Docker
+// behind the platform proxy) receive x-forwarded-for from the trusted edge
+// proxy, which either REPLACES the header or APPENDS the client address.
+// The last entry is the one the trusted proxy wrote, so a client cannot
+// rotate rate-limit keys by injecting fake first entries.
 export function getClientIp(req: Request): string {
   const forwarded = req.headers.get('x-forwarded-for')
-  if (forwarded) return forwarded.split(',')[0].trim()
+  if (forwarded) {
+    const entries = forwarded.split(',')
+    return entries[entries.length - 1].trim()
+  }
   return req.headers.get('x-real-ip') || 'local'
 }
 

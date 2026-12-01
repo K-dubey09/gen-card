@@ -8,10 +8,12 @@
 //     documented default.
 //   * The demo student is created only when STUDENT_PASSWORD is provided.
 //
-// Run: bun run scripts/seed.ts
+// Plain ESM JavaScript on purpose: the production container boot script runs
+// it with plain `node` (no bun/tsx needed), while `bun run seed` still works
+// in development. Behaviour is identical to the previous seed.ts.
 //
-// Note: `bun` does NOT auto-load .env outside of `next dev`, so this script
-// parses .env manually and falls back to real environment variables.
+// Note: standalone `node` does NOT auto-load .env, so this script parses .env
+// manually and falls back to real environment variables.
 // We hash passwords with bcrypt directly here because src/lib/auth.ts imports
 // next/headers (cookies), which only works inside a request context.
 
@@ -20,7 +22,7 @@ import path from 'path'
 import bcrypt from 'bcryptjs'
 import { PrismaClient } from '@prisma/client'
 
-function loadDotEnv(filePath: string): void {
+function loadDotEnv(filePath) {
   try {
     const raw = readFileSync(filePath, 'utf8')
     for (const line of raw.split(/\r?\n/)) {
@@ -45,13 +47,6 @@ loadDotEnv(path.join(process.cwd(), '.env'))
 
 const db = new PrismaClient()
 
-type SeedResult = {
-  email: string
-  role: string
-  credits: number
-  created: boolean
-}
-
 /**
  * Create-only: if the account already exists it is returned untouched.
  * Passwords and roles of existing users are never modified by seeding.
@@ -59,14 +54,8 @@ type SeedResult = {
  * reconciles with the balance (data-design v1.2: every credit movement is
  * traceable, including seeded ones).
  */
-async function createUserOnce(args: {
-  email: string
-  password: string
-  name: string
-  role: 'USER' | 'ADMIN'
-  creditsOnCreate: number
-}): Promise<SeedResult> {
-  const existing = await db.user.findUnique({ where: { email: args.email } })
+async function createUserOnce({ email, password, name, role, creditsOnCreate }) {
+  const existing = await db.user.findUnique({ where: { email } })
   if (existing) {
     return {
       email: existing.email,
@@ -76,24 +65,24 @@ async function createUserOnce(args: {
     }
   }
 
-  const passwordHash = await bcrypt.hash(args.password, 10)
+  const passwordHash = await bcrypt.hash(password, 10)
   const created = await db.$transaction(async (tx) => {
     const user = await tx.user.create({
       data: {
-        email: args.email,
-        name: args.name,
+        email,
+        name,
         passwordHash,
-        role: args.role,
-        credits: args.creditsOnCreate,
+        role,
+        credits: creditsOnCreate,
       },
     })
     await tx.transaction.create({
       data: {
         userId: user.id,
         type: 'SEED',
-        amount: args.creditsOnCreate,
-        balanceAfter: args.creditsOnCreate,
-        description: `Seeded ${args.role.toLowerCase()} account`,
+        amount: creditsOnCreate,
+        balanceAfter: creditsOnCreate,
+        description: `Seeded ${role.toLowerCase()} account`,
       },
     })
     return user
@@ -106,9 +95,11 @@ async function createUserOnce(args: {
   }
 }
 
-async function main(): Promise<void> {
+async function main() {
   const adminPassword = process.env.ADMIN_PASSWORD
   if (!adminPassword) {
+    // Boot-time seeding is optional (the Docker start script skips this when
+    // the variable is unset), but an explicit `npm run seed` must fail loudly.
     throw new Error(
       'ADMIN_PASSWORD is not set — the seed script refuses to create an admin account with a default password. Add ADMIN_PASSWORD to .env (see .env.example).'
     )

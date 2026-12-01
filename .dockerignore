@@ -1,0 +1,35 @@
+# Build-context hygiene: keep the image small and NEVER bake secrets or stale
+# artifacts into layers.
+
+# secrets / env — never enter the image
+.env*
+!.env.example
+
+# local databases (audit N-H1: live data must not ship)
+db/
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# git + CI
+.git
+.github
+
+# local build/test artifacts
+.next
+node_modules
+tsconfig.tsbuildinfo
+*.log
+dev.out.log
+server.log
+
+# legacy scaffold leftovers + sandbox-only test harness
+backend
+frontend
+tests
+
+# docs that do not affect the build
+*.md
+!README.md

@@ -1,11 +1,11 @@
 import { db } from '@/lib/db'
 import {
   ApiError,
-  assertContentLength,
   handle,
   jsonOk,
   nextPageCursor,
   paginationQuery,
+  readFormDataCapped,
   readListPagination,
 } from '@/lib/api'
 import { requireUser } from '@/lib/auth'
@@ -48,16 +48,10 @@ export const POST = handle(async (req: Request) => {
     )
   }
 
-  // Reject oversized bodies BEFORE buffering (audit N-M3); the reverse proxy
-  // request_body limit is the second layer for chunked uploads.
-  assertContentLength(req, APP.maxUploadBodyBytes)
-
-  let form: FormData
-  try {
-    form = await req.formData()
-  } catch {
-    throw new ApiError(400, 'Expected multipart form data')
-  }
+  // Hard byte cap enforced in-app while the body streams in (audit N-M3).
+  // Single-server deployments have no reverse proxy in front of the app, so
+  // chunked uploads that omit Content-Length are bounded here too.
+  const form = await readFormDataCapped(req, APP.maxUploadBodyBytes)
 
   const modeRaw = String(form.get('mode') ?? '').toLowerCase()
   const mode = modeRaw as 'pdf' | 'txt' | 'image' | 'paste'

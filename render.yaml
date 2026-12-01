@@ -1,0 +1,66 @@
+# CardMaker — Render Blueprint (single server).
+#
+# The ENTIRE product runs as ONE web service in the Docker image built from
+# ./Dockerfile: SPA + REST API + Python AI worker (PDF/OCR) + SQLite. There is
+# no second service, no separate worker host, no reverse proxy to manage.
+#
+# Apply with the "Deploy to Render" button or: render blueprint launch
+#
+# ── Free tier vs durable storage ─────────────────────────────────────────────
+# Render's free instance has NO persistent disk and spins down when idle
+# (first request after idle can take ~50 s; data resets on every restart —
+# the boot script re-applies migrations and re-seeds the admin automatically).
+# For durable data, upgrade the service to a paid plan and add the `disk:`
+# block below (the image already expects SQLite at /var/data/cardmaker/app.db).
+
+services:
+  - type: web
+    name: cardmaker
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free                 # paid plan required for the durable disk below
+    healthCheckPath: /api/health
+    autoDeploy: true           # every push to main ships to production
+    # ── durable storage (paid plans only — uncomment together with `plan`) ──
+    # plan: starter
+    # disk:
+    #   name: cardmaker-data
+    #   mountPath: /var/data/cardmaker
+    #   sizeGB: 1
+    envVars:
+      # SQLite on the persistent mount. The boot script falls back to an
+      # ephemeral directory (with a warning) when no disk is attached.
+      - key: DATABASE_URL
+        value: file:/var/data/cardmaker/app.db
+      # Session JWT signing key — generated fresh per environment.
+      - key: AUTH_SECRET
+        generateValue: true
+      # Shared secret between the app and its AI worker (loopback only).
+      - key: WORKER_TOKEN
+        generateValue: true
+      # REQUIRED for an admin account to exist. No default passwords anywhere
+      # (audit N-C1): set this in the Render dashboard before the first boot.
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_EMAIL
+        value: admin@cardmaker.app
+      # Optional demo student account — created only when set.
+      - key: STUDENT_PASSWORD
+        sync: false
+      # Public origin used for Stripe success/cancel URLs (audit N-L1).
+      # Set it to your service URL, e.g. https://cardmaker-xxxx.onrender.com
+      - key: APP_PUBLIC_ORIGIN
+        sync: false
+      # LLM provider: zai (built-in SDK) or ollama. Fallback demo decks stay
+      # enabled so the product works even without an LLM key.
+      - key: LLM_PROVIDER
+        value: zai
+      - key: LLM_MOCK_FALLBACK
+        value: "1"
+      # Optional Stripe billing — billing runs in a safe "not configured"
+      # state while these are empty.
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
