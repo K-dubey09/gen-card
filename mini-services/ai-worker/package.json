@@ -1,0 +1,8 @@
+{
+  "name": "cardmaker-ai-worker",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "python3 -m uvicorn app:app --host 127.0.0.1 --port 3030"
+  }
+}

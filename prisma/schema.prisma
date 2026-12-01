@@ -1,0 +1,126 @@
+// CardMaker — clean Prisma schema v1 (fresh rewrite of gen-card)
+// SQLite for the sandbox; swap datasource to postgres for production.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  role         String   @default("USER") // USER | ADMIN
+  credits      Int      @default(10)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions     Session[]
+  documents    Document[]
+  cardSets     CardSet[]
+  roadmaps     Roadmap[]
+  transactions Transaction[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Document {
+  id          String   @id @default(cuid())
+  userId      String
+  title       String
+  sourceType  String // PDF | TXT | IMAGE | PASTE
+  fileName    String?
+  charCount   Int
+  pageCount   Int?
+  textContent String
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cardSets    CardSet[]
+
+  @@index([userId])
+}
+
+model CardSet {
+  id                String   @id @default(cuid())
+  userId            String
+  documentId        String?
+  title             String
+  status            String   @default("PENDING") // PENDING | PROCESSING | READY | FAILED
+  model             String?
+  numCardsRequested Int      @default(0)
+  cardsGenerated    Int      @default(0)
+  creditsUsed       Int      @default(0)
+  error             String?
+  favorite          Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  document          Document? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  cards             Card[]
+  roadmaps          Roadmap[]
+
+  @@index([userId])
+  @@index([documentId])
+}
+
+model Card {
+  id          String   @id @default(cuid())
+  cardSetId   String
+  order       Int
+  title       String
+  category    String
+  explanation String
+  keyPoints   Json // string[5..7]
+  summary     String
+  importance  Int      @default(3) // 1..5
+  color       String   @default("emerald")
+  visualBrief Json // { central, branches: [{ label, children[] }] }
+  svg         String? // deterministic mind-map SVG (rendered server-side)
+  aiImage     String? // base64 PNG generated on demand
+  createdAt   DateTime @default(now())
+  cardSet     CardSet  @relation(fields: [cardSetId], references: [id], onDelete: Cascade)
+
+  @@index([cardSetId])
+}
+
+model Roadmap {
+  id          String   @id @default(cuid())
+  userId      String
+  cardSetId   String?
+  title       String
+  description String?
+  data        Json // { totalMinutes, phases: [{ name, goal, minutes, cardIds, tips[] }] }
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cardSet     CardSet? @relation(fields: [cardSetId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+}
+
+model Transaction {
+  id           String   @id @default(cuid())
+  userId       String
+  type         String // WELCOME | PURCHASE | USAGE | REFUND | ADMIN_GRANT
+  amount       Int // signed credits delta
+  balanceAfter Int
+  description  String?
+  stripeId     String?  @unique // checkout session id — idempotency key for grants
+  createdAt    DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}

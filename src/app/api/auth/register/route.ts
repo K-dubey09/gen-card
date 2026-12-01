@@ -1,0 +1,73 @@
+import { z } from 'zod'
+import { db } from '@/lib/db'
+import { ApiError, handle, jsonOk, parseBody } from '@/lib/api'
+import { createSession, hashPassword } from '@/lib/auth'
+import { APP } from '@/lib/config'
+
+const registerSchema = z.object({
+  name: z
+    .string()
+    .min(1, 'Name is required')
+    .max(60, 'Name must be at most 60 characters'),
+  email: z.email('Enter a valid email address').max(200),
+  password: z.string().min(8, 'Password must be at least 8 characters'),
+})
+
+export const POST = handle(async (req: Request) => {
+  const body = await parseBody(req, registerSchema)
+  const email = body.email.trim().toLowerCase()
+  const name = body.name.trim()
+
+  const existing = await db.user.findUnique({ where: { email } })
+  if (existing) {
+    throw new ApiError(409, 'An account with this email already exists')
+  }
+
+  const passwordHash = await hashPassword(body.password)
+
+  let user
+  try {
+    user = await db.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          email,
+          name,
+          passwordHash,
+          role: 'USER',
+          credits: APP.welcomeCredits,
+        },
+      })
+      await tx.transaction.create({
+        data: {
+          userId: created.id,
+          type: 'WELCOME',
+          amount: APP.welcomeCredits,
+          balanceAfter: APP.welcomeCredits,
+          description: 'Welcome bonus',
+        },
+      })
+      return created
+    })
+  } catch (err) {
+    // Unique-constraint race on concurrent registrations with the same email.
+    if ((err as { code?: string })?.code === 'P2002') {
+      throw new ApiError(409, 'An account with this email already exists')
+    }
+    throw err
+  }
+
+  await createSession(user.id)
+
+  return jsonOk(
+    {
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        credits: user.credits,
+      },
+    },
+    201
+  )
+})

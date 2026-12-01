@@ -1,0 +1,124 @@
+import { spawn } from 'child_process'
+import path from 'path'
+import { APP } from '@/lib/config'
+import { ApiError } from '@/lib/api'
+
+// Client for the Python AI worker (PDF text extraction + image OCR).
+// The worker is spawned lazily on first use so it survives sandbox restarts
+// (the Next.js process is system-managed; plain background shells are not).
+
+const WORKER_TOKEN = process.env.WORKER_TOKEN || ''
+const WORKER_URL = `http://127.0.0.1:${APP.worker.port}`
+
+let startingPromise: Promise<void> | null = null
+
+async function healthy(timeoutMs = 1500): Promise<boolean> {
+  try {
+    const res = await fetch(`${WORKER_URL}/health`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+function startWorkerProcess(): Promise<void> {
+  const dir = path.join(process.cwd(), 'mini-services', 'ai-worker')
+  const child = spawn(
+    'python3',
+    ['-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', String(APP.worker.port)],
+    { cwd: dir, detached: true, stdio: 'ignore' }
+  )
+  child.unref()
+  const deadline = Date.now() + APP.worker.startTimeoutMs
+  const poll = async (): Promise<void> => {
+    while (Date.now() < deadline) {
+      if (await healthy(800)) return
+      await new Promise((r) => setTimeout(r, 400))
+    }
+    throw new ApiError(503, 'AI worker failed to start — PDF and image uploads are unavailable')
+  }
+  return poll()
+}
+
+export async function ensureWorker(): Promise<void> {
+  if (await healthy()) return
+  if (startingPromise) {
+    await startingPromise.catch(() => {})
+    if (await healthy()) {
+      startingPromise = null
+      return
+    }
+  }
+  startingPromise = startWorkerProcess()
+  try {
+    await startingPromise
+  } finally {
+    startingPromise = null
+  }
+}
+
+function workerHeaders(): Record<string, string> {
+  const h: Record<string, string> = {}
+  if (WORKER_TOKEN) h['X-Worker-Token'] = WORKER_TOKEN
+  return h
+}
+
+export async function extractPdf(
+  buffer: Buffer,
+  filename: string
+): Promise<{ text: string; pageCount: number }> {
+  await ensureWorker()
+  const form = new FormData()
+  form.append(
+    'file',
+    new Blob([new Uint8Array(buffer)]),
+    filename || 'document.pdf'
+  )
+  let res: Response
+  try {
+    res = await fetch(`${WORKER_URL}/extract/pdf`, {
+      method: 'POST',
+      headers: workerHeaders(),
+      body: form,
+      signal: AbortSignal.timeout(APP.worker.requestTimeoutMs),
+    })
+  } catch {
+    throw new ApiError(503, 'AI worker is unavailable — PDF extraction failed')
+  }
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { detail?: string }
+    throw new ApiError(res.status, data.detail || 'PDF extraction failed')
+  }
+  return (await res.json()) as { text: string; pageCount: number }
+}
+
+export async function extractImage(
+  buffer: Buffer,
+  filename: string
+): Promise<{ text: string }> {
+  await ensureWorker()
+  const form = new FormData()
+  form.append(
+    'file',
+    new Blob([new Uint8Array(buffer)]),
+    filename || 'notes.jpg'
+  )
+  let res: Response
+  try {
+    res = await fetch(`${WORKER_URL}/extract/image`, {
+      method: 'POST',
+      headers: workerHeaders(),
+      body: form,
+      signal: AbortSignal.timeout(APP.worker.requestTimeoutMs),
+    })
+  } catch {
+    throw new ApiError(503, 'AI worker is unavailable — OCR failed')
+  }
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { detail?: string }
+    throw new ApiError(res.status, data.detail || 'OCR failed')
+  }
+  return (await res.json()) as { text: string }
+}
