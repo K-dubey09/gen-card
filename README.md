@@ -75,6 +75,12 @@ Everything ships as **one web service**: SPA + REST API + Python AI worker + SQL
 
 **Required env vars in the Render dashboard** (Blueprint pre-fills the rest): `ADMIN_PASSWORD` — no admin account exists without it, and there is no default password. `APP_PUBLIC_ORIGIN` should be set to your service URL once Stripe is used.
 
+**Already created the service as a Node (native) runtime?** It keeps working — and it now boots through the same sequence:
+
+- `npm run start` runs the same `start.sh` (data dir → migrations → WAL → seed → AI-worker probe → Next on `$PORT`), and `src/lib/db.ts` defaults `DATABASE_URL` to `/var/data/cardmaker/app.db` (or an ephemeral `/tmp` dir, with a warning) when the env var is missing. Set `ADMIN_PASSWORD` (+ `AUTH_SECRET`, `WORKER_TOKEN`) in the dashboard either way.
+- The native image has no `fastapi`/`uvicorn`/Tesseract, so boot skips the AI worker instead of hanging on it: pasted-text generation keeps working, but **PDF/image upload needs the Docker image** — switch the service's runtime to Docker (or recreate it from the Blueprint) for the full product.
+- If you previously set a custom Start Command (e.g. `node .next/standalone/server.js`), clear it or change it to `npm run start` — a raw standalone launch bypasses migrations and seeding and serves every query against an empty database.
+
 **Free tier vs durable data:** Render's free instance has **no persistent disk** and spins down when idle (first request after idle can take ~50 s; the database resets on every restart — migrations + seed re-run automatically, so the app still boots with a working admin). For durable data, upgrade the service to a paid plan and uncomment the `disk:` block in `render.yaml` (mounts `/var/data/cardmaker`, where the image already expects SQLite). Everything else — sessions, credits, ledger — behaves identically on both tiers.
 
 **Manual Docker (any host):**

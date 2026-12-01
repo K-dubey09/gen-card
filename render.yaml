@@ -31,6 +31,8 @@ services:
     envVars:
       # SQLite on the persistent mount. The boot script falls back to an
       # ephemeral directory (with a warning) when no disk is attached.
+      # Optional — when unset, start.sh / src/lib/db.ts default to this same
+      # path (or /tmp when /var/data is not writable).
       - key: DATABASE_URL
         value: file:/var/data/cardmaker/app.db
       # Session JWT signing key — generated fresh per environment.
