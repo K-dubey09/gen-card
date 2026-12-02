@@ -169,3 +169,19 @@ Card generation runs JSON-mode prompts against `/api/chat` with retries. The ima
 - **Info hygiene** — unexpected API errors return a generic 500 (details only in server logs); `/api/health` exposes nothing beyond `ok` to non-admins; generated card text is link/phone/email-stripped and LLM material is fenced as untrusted data.
 - **Security headers** — CSP, HSTS, `X-Frame-Options: DENY`, `nosniff`, referrer/permissions policy set in `next.config.ts` and the Caddyfile.
 - **Dependency hygiene** — Dependabot configured for npm, the AI worker and GitHub Actions; unused scaffold dependencies removed.
+
+## Mobile: GenCard Mobile (offline Android app)
+
+[`android-app/`](android-app/) contains a **self-contained Android project**
+(copy-paste portable to any other repo) — a fully offline companion app:
+
+- **HTML / JSON card spec → PNG image & PDF**, rendered on-device;
+- **PDF → text** (embedded layer via PDFBox) with **OCR fallback** (Tesseract
+  packs stored in *local storage*, loaded into RAM only while a job runs);
+- all jobs run as **background WorkManager + foreground-service** work with
+  results persisted; history with one-tap file opening.
+
+Build it three ways: GitHub Actions (`Android APK` workflow publishes a
+debug-APK artifact), Android Studio, or `./gradlew assembleDebug`.
+See [`android-app/README.md`](android-app/README.md) for details, the JSON
+card-spec schema and the model-storage lifecycle.

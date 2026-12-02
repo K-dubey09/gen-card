@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Rendered/extracted outputs live under getExternalFilesDir/outputs. -->
+    <external-files-path name="outputs" path="outputs/" />
+    <!-- OCR model packs live under filesDir/tessdata (never exposed via share). -->
+    <files-path name="models" path="tessdata/" />
+</paths>

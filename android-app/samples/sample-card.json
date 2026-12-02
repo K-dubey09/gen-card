@@ -1,0 +1,19 @@
+{
+  "theme": "teal",
+  "width": 1080,
+  "height": 1350,
+  "radius": 40,
+  "logo": "GC",
+  "title": "Membership Card",
+  "subtitle": "GenCard Mobile — offline",
+  "body": [
+    "Holder: Jane Doe",
+    "ID: GC-0007",
+    "Valid: 2026 - 2027",
+    "Tier: Founding member"
+  ],
+  "footer": "Issued on-device · no cloud involved",
+  "accent": "#2dd4bf",
+  "titleSize": 96,
+  "bodySize": 42
+}

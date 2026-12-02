@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Palette carried over from the GenCard web app (teal family). -->
+    <color name="primary">#0d9488</color>
+    <color name="primary_dark">#134e4a</color>
+    <color name="accent">#2dd4bf</color>
+    <color name="launcher_bg">#0f172a</color>
+    <color name="screen_bg">#f8fafc</color>
+    <color name="ink">#0f172a</color>
+</resources>

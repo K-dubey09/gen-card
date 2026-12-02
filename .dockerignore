@@ -33,3 +33,6 @@ tests
 # docs that do not affect the build
 *.md
 !README.md
+
+# android project (separate build system, not part of the Docker image)
+android-app

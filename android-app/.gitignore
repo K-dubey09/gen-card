@@ -1,0 +1,20 @@
+# Gradle
+.gradle/
+build/
+local.properties
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+captures/
+
+# NDK / native build artefacts
+.externalNativeBuild/
+.cxx/
+
+# Signing
+*.jks
+*.keystore
+!debug.keystore

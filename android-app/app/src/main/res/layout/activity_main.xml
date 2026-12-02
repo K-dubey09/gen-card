@@ -1,0 +1,341 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res/auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/screen_bg">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="8dp"
+        android:background="@color/primary_dark">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/app_name"
+            android:textColor="#ffffff"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/subtitle"
+            android:textColor="#99f6e4"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <!-- ── Tab 1: CREATE ─────────────────────────────────────────── -->
+        <ScrollView
+            android:id="@+id/tab_create"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Create image / PDF"
+                    android:textSize="18sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/ink" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Everything renders on-device. Nothing leaves your phone."
+                    android:textSize="12sp"
+                    android:paddingTop="2dp" />
+
+                <RadioGroup
+                    android:id="@+id/rg_source"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingTop="8dp">
+
+                    <RadioButton
+                        android:id="@+id/rb_html"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:text="HTML" />
+
+                    <RadioButton
+                        android:id="@+id/rb_json"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="JSON card spec" />
+                </RadioGroup>
+
+                <EditText
+                    android:id="@+id/et_content"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minLines="6"
+                    android:gravity="top"
+                    android:inputType="textMultiLine"
+                    android:background="#ffffff"
+                    android:padding="10dp"
+                    android:hint="Paste HTML or a JSON card spec here…" />
+
+                <Button
+                    android:id="@+id/btn_pick_create"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Pick .html / .json file instead" />
+
+                <TextView
+                    android:id="@+id/tv_picked_create"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textSize="12sp"
+                    android:text="No file selected" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingTop="8dp"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Render width: " />
+
+                    <Spinner
+                        android:id="@+id/sp_width"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <CheckBox
+                    android:id="@+id/cb_png"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Save as PNG image" />
+
+                <CheckBox
+                    android:id="@+id/cb_pdf"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Save as PDF" />
+
+                <Button
+                    android:id="@+id/btn_create"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Render &amp; save (runs in background)" />
+
+                <TextView
+                    android:id="@+id/tv_create_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textSize="12sp"
+                    android:paddingTop="6dp" />
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- ── Tab 2: READ ───────────────────────────────────────────── -->
+        <ScrollView
+            android:id="@+id/tab_read"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Read PDF / image"
+                    android:textSize="18sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/ink" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Extracts the embedded text layer; pages without one are read with the local OCR model."
+                    android:textSize="12sp"
+                    android:paddingTop="2dp" />
+
+                <Button
+                    android:id="@+id/btn_pick_read"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Pick PDF or image" />
+
+                <TextView
+                    android:id="@+id/tv_picked_read"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textSize="12sp"
+                    android:text="No file selected" />
+
+                <CheckBox
+                    android:id="@+id/cb_text_layer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Use embedded text layer (fast)" />
+
+                <CheckBox
+                    android:id="@+id/cb_ocr"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Run OCR when no text layer (local model)" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingTop="4dp"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Language: " />
+
+                    <Spinner
+                        android:id="@+id/sp_lang"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btn_read"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Extract text (runs in background)" />
+
+                <TextView
+                    android:id="@+id/tv_read_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textSize="12sp"
+                    android:paddingTop="6dp" />
+
+                <TextView
+                    android:id="@+id/tv_read_result"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minLines="4"
+                    android:maxLines="14"
+                    android:scrollbars="vertical"
+                    android:ellipsize="none"
+                    android:textSize="12sp"
+                    android:fontFamily="monospace"
+                    android:background="#ffffff"
+                    android:padding="8dp"
+                    android:layout_marginTop="8dp"
+                    android:text="(result preview)" />
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- ── Tab 3: MODELS ─────────────────────────────────────────── -->
+        <ScrollView
+            android:id="@+id/tab_models"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="OCR models"
+                    android:textSize="18sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/ink" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textSize="12sp"
+                    android:paddingTop="4dp"
+                    android:text="Each language pack is downloaded ONCE into app-local storage (filesDir/tessdata) and is never erased by closing the app. It is loaded from local storage into RAM only while a recognition job actually runs, and unloaded again immediately afterwards (also automatically on memory pressure). Nothing is bundled in the APK and no model ever stays resident in RAM."
+                    android:lineSpacingMultiplier="1.15" />
+
+                <LinearLayout
+                    android:id="@+id/ll_models"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingTop="8dp" />
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- ── Tab 4: HISTORY ────────────────────────────────────────── -->
+        <ScrollView
+            android:id="@+id/tab_history"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="History"
+                    android:textSize="18sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/ink" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textSize="12sp"
+                    android:paddingTop="4dp"
+                    android:text="Background jobs finish even if you close the app; results are stored under Android/data/com.gencard.mobile/files/outputs and in your Downloads (when supported)."
+                    android:lineSpacingMultiplier="1.15" />
+
+                <LinearLayout
+                    android:id="@+id/ll_history"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingTop="8dp" />
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+
+    <com.google.android.material.bottomnavigation.BottomNavigationView
+        android:id="@+id/bottom_nav"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        />
+</LinearLayout>

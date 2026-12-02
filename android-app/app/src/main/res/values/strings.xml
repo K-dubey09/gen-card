@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">GenCard Mobile</string>
+    <string name="subtitle">HTML • JSON → Image &amp; PDF • Offline OCR</string>
+</resources>
