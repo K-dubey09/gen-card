@@ -1,5 +1,7 @@
 // Smoke test for the data-design v1.2 credit ledger + janitor.
-// Run: DATABASE_URL=file:/tmp/ledger-test.db bun run scripts/ledger-smoke.ts
+// Run (a fresh SQLite file has no tables until the baseline migration lands):
+//   DATABASE_URL=file:/tmp/ledger-test.db npx prisma migrate deploy
+//   DATABASE_URL=file:/tmp/ledger-test.db bun run scripts/ledger-smoke.ts
 //
 // Proves, against a real SQLite DB:
 //   1. reserveCredits debits atomically and writes a USAGE row with ref

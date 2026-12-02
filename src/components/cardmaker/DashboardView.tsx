@@ -35,6 +35,9 @@ export function DashboardView() {
 
   const [decks, setDecks] = useState<DeckSummary[] | null>(null)
   const [documents, setDocuments] = useState<DocumentRow[] | null>(null)
+  const [deckTotal, setDeckTotal] = useState<number | null>(null)
+  const [docTotal, setDocTotal] = useState<number | null>(null)
+  const [cardsTotal, setCardsTotal] = useState<number | null>(null)
   const [balance, setBalance] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -51,14 +54,18 @@ export function DashboardView() {
   useEffect(() => {
     let alive = true
     Promise.all([
-      api<{ cardSets: DeckSummary[] }>('/api/cardsets'),
-      api<{ documents: DocumentRow[] }>('/api/documents'),
+      api<{ cardSets: DeckSummary[]; total: number; cardsTotal: number }>('/api/cardsets'),
+      api<{ documents: DocumentRow[]; total: number }>('/api/documents'),
       api<CreditsResponse>('/api/credits'),
     ])
       .then(([deckRes, docRes, creditRes]) => {
         if (!alive) return
         setDecks(deckRes.cardSets)
+        // Exact totals (not page-size-capped) keep the counters honest.
+        setDeckTotal(deckRes.total)
+        setCardsTotal(deckRes.cardsTotal)
         setDocuments(docRes.documents)
+        setDocTotal(docRes.total)
         setBalance(creditRes.balance)
         updateCredits(creditRes.balance)
       })
@@ -85,8 +92,12 @@ export function DashboardView() {
     if (!hasBusyDecks) return
     const timer = setInterval(async () => {
       try {
-        const res = await api<{ cardSets: DeckSummary[] }>('/api/cardsets')
+        const res = await api<{ cardSets: DeckSummary[]; total: number; cardsTotal: number }>(
+          '/api/cardsets'
+        )
         setDecks(res.cardSets)
+        setDeckTotal(res.total)
+        setCardsTotal(res.cardsTotal)
       } catch {
         // Transient network hiccup — keep showing the previous list.
       }
@@ -94,7 +105,6 @@ export function DashboardView() {
     return () => clearInterval(timer)
   }, [hasBusyDecks])
 
-  const cardsGenerated = decks?.reduce((sum, d) => sum + d.cardsGenerated, 0) ?? 0
   const recentDecks = decks?.slice(0, 5) ?? []
 
   const stats = [
@@ -113,9 +123,9 @@ export function DashboardView() {
         </Button>
       ),
     },
-    { label: 'Study decks', value: decks?.length, icon: Layers },
-    { label: 'Cards generated', value: decks ? cardsGenerated : undefined, icon: Sparkles },
-    { label: 'Documents', value: documents?.length, icon: BookOpen },
+    { label: 'Study decks', value: deckTotal, icon: Layers },
+    { label: 'Cards generated', value: cardsTotal, icon: Sparkles },
+    { label: 'Documents', value: docTotal, icon: BookOpen },
   ]
 
   return (

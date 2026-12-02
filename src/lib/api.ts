@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { ZodSchema } from 'zod'
+import { APP } from '@/lib/config'
 
 export class ApiError extends Error {
   status: number
@@ -134,7 +135,7 @@ export async function readFormDataCapped(
 export async function parseBody<T>(
   req: Request,
   schema: ZodSchema<T>,
-  maxBytes: number = 1_000_000
+  maxBytes: number = APP.maxJsonBodyBytes
 ): Promise<T> {
   const body = await readBodyWithCap(req, maxBytes)
   let raw: unknown

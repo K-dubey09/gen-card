@@ -28,12 +28,16 @@ import {
   EmptyState,
   ListSkeleton,
   PageShell,
+  Spinner,
   StatusBadge,
   formatDate,
 } from '@/components/cardmaker/shared'
 import { DocumentsTab } from '@/components/cardmaker/LibraryDocuments'
 
 const BUSY_STATUSES = ['PENDING', 'PROCESSING']
+
+type DeckPage = { cardSets: DeckSummary[]; nextCursor: string | null }
+type DocPage = { documents: DocumentRow[]; nextCursor: string | null }
 
 export function LibraryView() {
   const setView = useAppStore((s) => s.setView)
@@ -42,15 +46,21 @@ export function LibraryView() {
 
   const [decks, setDecks] = useState<DeckSummary[] | null>(null)
   const [documents, setDocuments] = useState<DocumentRow[] | null>(null)
+  const [deckCursor, setDeckCursor] = useState<string | null>(null)
+  const [docCursor, setDocCursor] = useState<string | null>(null)
+  const [loadingDecksMore, setLoadingDecksMore] = useState(false)
+  const [loadingDocsMore, setLoadingDocsMore] = useState(false)
   const [loading, setLoading] = useState(true)
 
   const load = useCallback(async () => {
     const [deckRes, docRes] = await Promise.all([
-      api<{ cardSets: DeckSummary[] }>('/api/cardsets'),
-      api<{ documents: DocumentRow[] }>('/api/documents'),
+      api<DeckPage>('/api/cardsets'),
+      api<DocPage>('/api/documents'),
     ])
     setDecks(deckRes.cardSets)
+    setDeckCursor(deckRes.nextCursor)
     setDocuments(docRes.documents)
+    setDocCursor(docRes.nextCursor)
   }, [])
 
   useEffect(() => {
@@ -62,6 +72,47 @@ export function LibraryView() {
   }, [load])
 
   const busy = decks?.some((d) => BUSY_STATUSES.includes(d.status)) ?? false
+
+  // Cursor pagination: append the next page to whatever is already shown.
+  const loadMoreDecks = useCallback(async () => {
+    if (!deckCursor || loadingDecksMore) return
+    setLoadingDecksMore(true)
+    try {
+      const res = await api<DeckPage>(
+        `/api/cardsets?cursor=${encodeURIComponent(deckCursor)}`
+      )
+      setDecks((prev) => {
+        if (!prev) return res.cardSets
+        const seen = new Set(prev.map((d) => d.id))
+        return [...prev, ...res.cardSets.filter((d) => !seen.has(d.id))]
+      })
+      setDeckCursor(res.nextCursor)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not load more decks')
+    } finally {
+      setLoadingDecksMore(false)
+    }
+  }, [deckCursor, loadingDecksMore])
+
+  const loadMoreDocuments = useCallback(async () => {
+    if (!docCursor || loadingDocsMore) return
+    setLoadingDocsMore(true)
+    try {
+      const res = await api<DocPage>(
+        `/api/documents?cursor=${encodeURIComponent(docCursor)}`
+      )
+      setDocuments((prev) => {
+        if (!prev) return res.documents
+        const seen = new Set(prev.map((d) => d.id))
+        return [...prev, ...res.documents.filter((d) => !seen.has(d.id))]
+      })
+      setDocCursor(res.nextCursor)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not load more documents')
+    } finally {
+      setLoadingDocsMore(false)
+    }
+  }, [docCursor, loadingDocsMore])
 
   // Poll while any deck is still generating.
   useEffect(() => {
@@ -256,6 +307,19 @@ export function LibraryView() {
               }
             />
           )}
+          {decks && decks.length > 0 && deckCursor && (
+            <div className="mt-5 flex justify-center">
+              <Button
+                variant="outline"
+                className="h-10"
+                onClick={loadMoreDecks}
+                disabled={loadingDecksMore}
+              >
+                {loadingDecksMore && <Spinner className="mr-2" />}
+                Load more decks
+              </Button>
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent value="documents" className="mt-4">
@@ -273,6 +337,19 @@ export function LibraryView() {
               title="No documents yet"
               subtitle="Uploaded PDFs, text files, photos and pasted notes are stored here so you can generate more decks later."
             />
+          )}
+          {documents && documents.length > 0 && docCursor && (
+            <div className="mt-5 flex justify-center">
+              <Button
+                variant="outline"
+                className="h-10"
+                onClick={loadMoreDocuments}
+                disabled={loadingDocsMore}
+              >
+                {loadingDocsMore && <Spinner className="mr-2" />}
+                Load more documents
+              </Button>
+            </div>
           )}
         </TabsContent>
       </Tabs>

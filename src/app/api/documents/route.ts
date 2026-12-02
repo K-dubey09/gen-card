@@ -17,22 +17,26 @@ import { extractImage, extractPdf } from '@/lib/extraction/client'
 export const GET = handle(async (req: Request) => {
   const user = await requireUser()
   const { limit, cursor } = readListPagination(req, APP.listPage)
-  const documents = await db.document.findMany({
-    where: { userId: user.id },
-    orderBy: { createdAt: 'desc' },
-    ...paginationQuery(limit, cursor),
-    select: {
-      id: true,
-      title: true,
-      sourceType: true,
-      fileName: true,
-      charCount: true,
-      pageCount: true,
-      createdAt: true,
-      _count: { select: { cardSets: true } },
-    },
-  })
-  return jsonOk({ documents, nextCursor: nextPageCursor(documents, limit) })
+  const [documents, total] = await Promise.all([
+    db.document.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: 'desc' },
+      ...paginationQuery(limit, cursor),
+      select: {
+        id: true,
+        title: true,
+        sourceType: true,
+        fileName: true,
+        charCount: true,
+        pageCount: true,
+        createdAt: true,
+        _count: { select: { cardSets: true } },
+      },
+    }),
+    // Exact total so the dashboard counter is not capped at the page size.
+    db.document.count({ where: { userId: user.id } }),
+  ])
+  return jsonOk({ documents, nextCursor: nextPageCursor(documents, limit), total })
 })
 
 // POST /api/documents — create a document from a PDF/TXT/image upload or pasted text.

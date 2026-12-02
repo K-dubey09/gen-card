@@ -55,18 +55,15 @@ export const PATCH = handle(
     const user = await requireUser()
     const body = await parseBody(req, patchSchema)
 
-    const cardSet = await db.cardSet.findFirst({
+    // Ownership lives in the UPDATE itself (audit N-M3): no find-then-write
+    // window where a concurrent delete could turn into a P2025 500 or —
+    // worse — let a lookup of another user's row be mistaken for permission.
+    const updated = await db.cardSet.updateMany({
       where: { id, userId: user.id },
-      select: { id: true },
-    })
-    if (!cardSet) throw new ApiError(404, 'Deck not found')
-
-    const updated = await db.cardSet.update({
-      where: { id },
       data: { favorite: body.favorite },
-      select: { id: true, favorite: true },
     })
-    return jsonOk({ cardSet: updated })
+    if (updated.count === 0) throw new ApiError(404, 'Deck not found')
+    return jsonOk({ cardSet: { id, favorite: body.favorite } })
   }
 )
 
@@ -76,13 +73,9 @@ export const DELETE = handle(
     const { id } = await params
     const user = await requireUser()
 
-    const cardSet = await db.cardSet.findFirst({
-      where: { id, userId: user.id },
-      select: { id: true },
-    })
-    if (!cardSet) throw new ApiError(404, 'Deck not found')
-
-    await db.cardSet.delete({ where: { id } })
+    // Atomic ownership-scoped delete: 0 rows means "not yours or already gone".
+    const deleted = await db.cardSet.deleteMany({ where: { id, userId: user.id } })
+    if (deleted.count === 0) throw new ApiError(404, 'Deck not found')
     return jsonOk({ ok: true })
   }
 )

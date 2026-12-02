@@ -8,13 +8,10 @@ export const DELETE = handle(
     const { id } = await params
     const user = await requireUser()
 
-    const roadmap = await db.roadmap.findFirst({
-      where: { id, userId: user.id },
-      select: { id: true },
-    })
-    if (!roadmap) throw new ApiError(404, 'Roadmap not found')
-
-    await db.roadmap.delete({ where: { id } })
+    // Atomic ownership-scoped delete: 0 rows means "not yours or already gone"
+    // (no find-then-delete race that could 500 on a concurrent double-click).
+    const deleted = await db.roadmap.deleteMany({ where: { id, userId: user.id } })
+    if (deleted.count === 0) throw new ApiError(404, 'Roadmap not found')
     return jsonOk({ ok: true })
   }
 )

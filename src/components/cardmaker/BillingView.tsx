@@ -55,18 +55,44 @@ export function BillingView() {
 
   const [balance, setBalance] = useState<number | null>(null)
   const [transactions, setTransactions] = useState<TransactionRow[] | null>(null)
+  const [txCursor, setTxCursor] = useState<string | null>(null)
+  const [loadingTxMore, setLoadingTxMore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [paymentsDisabled, setPaymentsDisabled] = useState(false)
   const [buying, setBuying] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    const res = await api<{ balance: number; transactions: TransactionRow[] }>(
-      '/api/credits'
-    )
+    const res = await api<{
+      balance: number
+      transactions: TransactionRow[]
+      nextCursor: string | null
+    }>('/api/credits')
     setBalance(res.balance)
     setTransactions(res.transactions)
+    setTxCursor(res.nextCursor)
     updateCredits(res.balance)
   }, [updateCredits])
+
+  // Cursor pagination: append older transactions to the visible history.
+  const loadMore = useCallback(async () => {
+    if (!txCursor || loadingTxMore) return
+    setLoadingTxMore(true)
+    try {
+      const res = await api<{ transactions: TransactionRow[]; nextCursor: string | null }>(
+        `/api/credits?cursor=${encodeURIComponent(txCursor)}`
+      )
+      setTransactions((prev) => {
+        if (!prev) return res.transactions
+        const seen = new Set(prev.map((t) => t.id))
+        return [...prev, ...res.transactions.filter((t) => !seen.has(t.id))]
+      })
+      setTxCursor(res.nextCursor)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not load more transactions')
+    } finally {
+      setLoadingTxMore(false)
+    }
+  }, [txCursor, loadingTxMore])
 
   useEffect(() => {
     load()
@@ -216,6 +242,19 @@ export function BillingView() {
           <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
             No transactions yet.
           </p>
+        )}
+        {transactions && transactions.length > 0 && txCursor && (
+          <div className="mt-3 flex justify-center">
+            <Button
+              variant="outline"
+              className="h-10"
+              onClick={loadMore}
+              disabled={loadingTxMore}
+            >
+              {loadingTxMore && <Spinner className="mr-2" />}
+              Load older transactions
+            </Button>
+          </div>
         )}
         <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
           <ShieldCheck className="h-3.5 w-3.5 text-primary" aria-hidden="true" />

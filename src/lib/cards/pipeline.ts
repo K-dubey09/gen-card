@@ -126,29 +126,48 @@ export async function refundCredits(
  * the indexed ledger: the total refunded for one deck can never exceed what
  * was actually reserved for it (the deck's USAGE rows carry ref = cardSetId),
  * no matter how many times this runs or who calls it (pipeline failure path,
- * partial-refund path, janitor). Double-pay is impossible by construction.
+ * partial-refund path, janitor).
+ *
+ * Concurrency: the ledger check + refund insert are serialized per deck with
+ * an in-process lock (same single-instance assumption as the rate limiter).
+ * Without it, the pipeline's catch path and the janitor could refund the same
+ * deck simultaneously — both would read identical "already refunded" sums
+ * before either writes a REFUND row, and both would pay out. The lock makes
+ * read-then-refund sequential, so the reconciliation stays exact.
  */
+const deckRefundLocks = new Map<string, Promise<unknown>>()
+
 export async function refundDeckCredits(
   userId: string,
   cardSetId: string,
   targetRefund: number,
   reason: string
 ) {
-  const [priorUsage, priorRefund] = await Promise.all([
-    db.transaction.aggregate({
-      where: { userId, type: 'USAGE', ref: cardSetId },
-      _sum: { amount: true },
-    }),
-    db.transaction.aggregate({
-      where: { userId, type: 'REFUND', ref: cardSetId },
-      _sum: { amount: true },
-    }),
-  ])
-  const reserved = -(priorUsage._sum.amount ?? 0)
-  const already = priorRefund._sum.amount ?? 0
-  const remaining = Math.min(targetRefund, reserved - already)
-  if (remaining > 0) {
-    await refundCredits(userId, remaining, `Refund deck ${cardSetId} — ${reason}`, cardSetId)
+  const job = (deckRefundLocks.get(cardSetId) ?? Promise.resolve())
+    .catch(() => {})
+    .then(async () => {
+      const [priorUsage, priorRefund] = await Promise.all([
+        db.transaction.aggregate({
+          where: { userId, type: 'USAGE', ref: cardSetId },
+          _sum: { amount: true },
+        }),
+        db.transaction.aggregate({
+          where: { userId, type: 'REFUND', ref: cardSetId },
+          _sum: { amount: true },
+        }),
+      ])
+      const reserved = -(priorUsage._sum.amount ?? 0)
+      const already = priorRefund._sum.amount ?? 0
+      const remaining = Math.min(targetRefund, reserved - already)
+      if (remaining > 0) {
+        await refundCredits(userId, remaining, `Refund deck ${cardSetId} — ${reason}`, cardSetId)
+      }
+    })
+  deckRefundLocks.set(cardSetId, job)
+  try {
+    await job
+  } finally {
+    if (deckRefundLocks.get(cardSetId) === job) deckRefundLocks.delete(cardSetId)
   }
 }
 

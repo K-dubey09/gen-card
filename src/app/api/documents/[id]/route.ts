@@ -43,13 +43,9 @@ export const DELETE = handle(
     const { id } = await params
     const user = await requireUser()
 
-    const document = await db.document.findFirst({
-      where: { id, userId: user.id },
-      select: { id: true },
-    })
-    if (!document) throw new ApiError(404, 'Document not found')
-
-    await db.document.delete({ where: { id } })
+    // Atomic ownership-scoped delete: 0 rows means "not yours or already gone".
+    const deleted = await db.document.deleteMany({ where: { id, userId: user.id } })
+    if (deleted.count === 0) throw new ApiError(404, 'Document not found')
     return jsonOk({ ok: true })
   }
 )

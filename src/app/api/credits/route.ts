@@ -9,22 +9,27 @@ import { APP } from '@/lib/config'
 export const GET = handle(async (req: Request) => {
   const user = await requireUser()
   const { limit, cursor } = readListPagination(req, APP.listPage)
-  const transactions = await db.transaction.findMany({
-    where: { userId: user.id },
-    orderBy: { createdAt: 'desc' },
-    ...paginationQuery(limit, cursor),
-    select: {
-      id: true,
-      type: true,
-      amount: true,
-      balanceAfter: true,
-      description: true,
-      createdAt: true,
-    },
-  })
+  const [transactions, total] = await Promise.all([
+    db.transaction.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: 'desc' },
+      ...paginationQuery(limit, cursor),
+      select: {
+        id: true,
+        type: true,
+        amount: true,
+        balanceAfter: true,
+        description: true,
+        createdAt: true,
+      },
+    }),
+    // Exact total so the billing view can offer "Load more" honestly.
+    db.transaction.count({ where: { userId: user.id } }),
+  ])
   return jsonOk({
     balance: user.credits,
     transactions,
     nextCursor: nextPageCursor(transactions, limit),
+    total,
   })
 })
