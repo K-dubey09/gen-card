@@ -30,13 +30,18 @@ object ModelCatalog {
 
     data class BundleFile(val relPath: String, val url: String, val expectedBytes: Long)
 
+    /** A language the bundle supports OUT OF THE BOX (dictionary/tokenizer
+     *  ships inside the bundle — nothing extra to download). */
+    data class IncludedLang(val label: String, val note: String)
+
     data class Bundle(
         val code: String,
         val kind: Kind,
         val label: String,
         val dirName: String,
         val note: String,
-        val files: List<BundleFile>
+        val files: List<BundleFile>,
+        val langs: List<IncludedLang> = emptyList()
     ) {
         val totalBytes: Long get() = files.sumOf { it.expectedBytes }
         /** True when every expected byte count is known (shown as ~size in UI). */
@@ -57,6 +62,10 @@ object ModelCatalog {
         dirName = "ppocr",
         note = "Best size/accuracy ratio for printed pages (PaddleOCR v4 mobile, ONNX). " +
             "Works for English + CJK + Latin. Replaces Tesseract for scanned pages.",
+        langs = listOf(
+            IncludedLang("English", "included — dictionary bundled with the model"),
+            IncludedLang("Chinese (Simplified)", "included — dictionary bundled with the model")
+        ),
         files = listOf(
             BundleFile("det.onnx", "$RAPID_BASE/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx", 4_745_517L),
             BundleFile("rec.onnx", "$RAPID_BASE/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx", 10_857_958L),
@@ -77,6 +86,9 @@ object ModelCatalog {
         dirName = "trocr",
         note = "The only proven ONNX handwriting model (Microsoft TrOCR, int8-quantized " +
             "transformers.js build). Large — download only if you read handwritten notes.",
+        langs = listOf(
+            IncludedLang("English", "included — tokenizer bundled with the model")
+        ),
         files = listOf(
             BundleFile("encoder.onnx", "$TROCR_BASE/onnx/encoder_model_quantized.onnx", 88_082_928L),
             BundleFile("decoder.onnx", "$TROCR_BASE/onnx/decoder_model_merged_quantized.onnx", 249_597_124L),
@@ -93,6 +105,9 @@ object ModelCatalog {
         dirName = "embedder",
         note = "Tiny sentence-embedding model (384-dim). Required to build/query a " +
             "GraphRAG index of a document.",
+        langs = listOf(
+            IncludedLang("English", "included — tokenizer bundled; best embedding quality")
+        ),
         files = listOf(
             BundleFile("model.onnx", "$MINILM_BASE/onnx/model_quantized.onnx", 22_973_770L),
             BundleFile("tokenizer.json", "$MINILM_BASE/tokenizer.json", 711_661L)
@@ -107,6 +122,10 @@ object ModelCatalog {
         dirName = "llm",
         note = "The local small language model (~1.5B params, q8, LiteRT .task): extracts " +
             "entities/relations for GraphRAG, writes community summaries and generates cards.",
+        langs = listOf(
+            IncludedLang("100+ languages", "included — multilingual tokenizer bundled " +
+                "(English, Hindi, Bengali, Chinese, Arabic, European languages…)")
+        ),
         files = listOf(
             BundleFile(
                 "qwen2.5-1.5b-instruct-q8.task",

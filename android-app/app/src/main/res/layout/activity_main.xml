@@ -387,7 +387,7 @@
                     android:layout_height="wrap_content"
                     android:textSize="12sp"
                     android:paddingTop="4dp"
-                    android:text="Every model is downloaded ONCE into app-local storage and is never erased by closing the app. It is loaded from local storage into RAM only while a job actually runs, and unloaded again immediately afterwards (also automatically on memory pressure). Nothing is bundled in the APK and no model ever stays resident in RAM."
+                    android:text="One download at a time — everything else waits in the queue. Every model is a card: tap Download, watch the progress bar grow in %, Pause or Cancel any time; downloaded models get Repair and Delete. Models and language packs are stored in app-local storage (never erased by closing the app) and are loaded into RAM only while a job runs. Each card lists the language packs it uses; packs shared by several features sit together in the Common card below."
                     android:lineSpacingMultiplier="1.15" />
 
                 <TextView
@@ -400,21 +400,6 @@
 
                 <LinearLayout
                     android:id="@+id/ll_bundles"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:paddingTop="4dp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Tesseract language packs (extra printed-text languages)"
-                    android:textSize="14sp"
-                    android:textStyle="bold"
-                    android:paddingTop="14dp" />
-
-                <LinearLayout
-                    android:id="@+id/ll_models"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"

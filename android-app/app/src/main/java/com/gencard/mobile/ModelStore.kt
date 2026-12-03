@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -84,6 +85,100 @@ object ModelStore {
     fun sizeMb(bytes: Long): String {
         val mb = bytes / (1024.0 * 1024.0)
         return if (mb >= 1) String.format("%.1f MB", mb) else "${bytes / 1024} KB"
+    }
+
+    // ── persistent download status (survives process death) ──────────────
+    //
+    // The Models tab is built ONCE and then updated in place (to stop the
+    // flicker/scroll-jumps). These prefs give the UI a durable "paused" /
+    // "failed: …" state that WorkManager alone cannot answer after a restart,
+    // so a card never silently falls back to "Not downloaded".
+
+    private const val PREFS = "model_status"
+    private const val KEY_STATUS = "status_json"   // code → {"state":…, "msg":…}
+    private const val KEY_SIZES = "remote_json"    // code → known remote bytes
+
+    enum class DlState { QUEUED, DOWNLOADING, PAUSED, FAILED }
+
+    fun setDownloadStatus(ctx: Context, code: String, state: DlState?, msg: String = "") {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val obj = JSONObject(p.getString(KEY_STATUS, "{}") ?: "{}")
+        if (state == null) {
+            obj.remove(code)
+        } else {
+            obj.put(
+                code,
+                JSONObject().put("state", state.name).put("msg", msg)
+            )
+        }
+        p.edit().putString(KEY_STATUS, obj.toString()).apply()
+    }
+
+    /** Returns (state, msg) or null when no persistent state is stored. */
+    fun getDownloadStatus(ctx: Context, code: String): Pair<DlState, String>? {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val obj = JSONObject(p.getString(KEY_STATUS, "{}") ?: "{}")
+        val o = obj.optJSONObject(code) ?: return null
+        val st = o.optString("state")
+        val state = DlState.entries.firstOrNull { it.name == st } ?: return null
+        return state to o.optString("msg")
+    }
+
+    /** Cache a learned remote size (HEAD / Content-Length) across restarts. */
+    fun cacheRemoteSize(ctx: Context, code: String, bytes: Long) {
+        if (bytes <= 0) return
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val obj = JSONObject(p.getString(KEY_SIZES, "{}") ?: "{}")
+        obj.put(code, bytes)
+        p.edit().putString(KEY_SIZES, obj.toString()).apply()
+    }
+
+    fun cachedRemoteSize(ctx: Context, code: String): Long? {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val obj = JSONObject(p.getString(KEY_SIZES, "{}") ?: "{}")
+        val v = obj.optLong(code, -1L)
+        return if (v > 0) v else null
+    }
+
+    // ── .part helpers (pause / resume support) ───────────────────────────
+
+    /** Sum of partial-download bytes kept for [file] (a resumed .part). */
+    fun partBytes(target: File): Long {
+        val part = File(target.parentFile, target.name + ".part")
+        return if (part.exists()) part.length() else 0L
+    }
+
+    /** Deletes the .part file belonging to [target] (full cancel). */
+    fun deletePart(target: File) {
+        File(target.parentFile, target.name + ".part").delete()
+    }
+
+    // ── cancel intent (Pause keeps .part files / Cancel discards them) ────
+    //
+    // The UI cancels through WorkManager; the worker's cancellation handler
+    // reads this flag to decide whether to keep the resumable .part files
+    // (Pause) or wipe them (Cancel). Survives process death.
+
+    private const val KEY_CANCEL = "cancel_json"   // code → "keep" | "delete"
+
+    fun requestCancel(ctx: Context, code: String, deleteParts: Boolean) {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val obj = JSONObject(p.getString(KEY_CANCEL, "{}") ?: "{}")
+        obj.put(code, if (deleteParts) "delete" else "keep")
+        p.edit().putString(KEY_CANCEL, obj.toString()).apply()
+    }
+
+    fun cancelWantsDelete(ctx: Context, code: String): Boolean {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val obj = JSONObject(p.getString(KEY_CANCEL, "{}") ?: "{}")
+        return obj.optString(code, "keep") == "delete"
+    }
+
+    fun clearCancelRequest(ctx: Context, code: String) {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val obj = JSONObject(p.getString(KEY_CANCEL, "{}") ?: "{}")
+        obj.remove(code)
+        p.edit().putString(KEY_CANCEL, obj.toString()).apply()
     }
 
     /** HEAD request for the pack size shown in the UI (null when offline). */
