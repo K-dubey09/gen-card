@@ -17,10 +17,19 @@ import com.gencard.mobile.Images
 import com.gencard.mobile.ModelCatalog
 import com.gencard.mobile.ModelStore
 import com.gencard.mobile.Notifications
+import com.gencard.mobile.OcrBlock
 import com.gencard.mobile.OcrEngine
+import com.gencard.mobile.joinBlocksAsText
 import com.gencard.mobile.Outputs
 import com.gencard.mobile.PdfTools
 import com.gencard.mobile.Query
+import com.gencard.mobile.dkr.ContextBuilder
+import com.gencard.mobile.dkr.Dkr
+import com.gencard.mobile.dkr.DkrStore
+import com.gencard.mobile.dkr.DocMeta
+import com.gencard.mobile.dkr.Provenance
+import com.gencard.mobile.dkr.SemanticEnricher
+import com.gencard.mobile.dkr.StructureAnalyzer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -83,6 +92,7 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
             sb.append("=".repeat(60)).append("\n\n")
 
             var pages = 0
+            val allBlocks = mutableListOf<OcrBlock>()
 
             if (kind == "pdf") {
                 val embedded: List<String> =
@@ -92,8 +102,10 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
                 if (useOcr) {
                     requireOcrModel(ctx, engine, lang)
                     // Load model from LOCAL STORAGE into RAM once for the whole doc.
-                    val recognizer: (Bitmap, Int) -> String = { bmp, pageIdx ->
-                        OcrEngine.recognize(ctx, bmp, engine, lang) { done, total ->
+                    // Layout-aware path: every page yields blocks WITH bounding boxes
+                    // so the Document Knowledge Representation can be built below.
+                    val recognizer: (Bitmap, Int) -> List<OcrBlock> = { bmp, pageIdx ->
+                        OcrEngine.recognizeBlocks(ctx, bmp, pageIdx + 1, engine, lang) { done, total ->
                             Notifications.progress(
                                 ctx, Notifications.CH_JOBS, Notifications.ID_READ,
                                 "Reading document", "Page ${pageIdx + 1} — reading $done/$total"
@@ -109,11 +121,20 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
                             )
                             val layer = embedded.getOrNull(index)?.trim().orEmpty()
                             val fromLayer = layer.length >= 40
-                            val text = if (fromLayer) layer else try {
-                                recognizer(bmp, index).trim()
+                            val blocks: List<OcrBlock> = if (fromLayer) {
+                                textLayerBlocks(index + 1, layer, "text-layer")
+                            } else try {
+                                recognizer(bmp, index)
                             } catch (t: Throwable) {
-                                "[OCR failed on this page: ${t.message}]"
+                                listOf(
+                                    OcrBlock(
+                                        index + 1, "[OCR failed on this page: ${t.message}]",
+                                        null, null, null, null, -1f, engine.id
+                                    )
+                                )
                             }
+                            allBlocks.addAll(blocks)
+                            val text = joinBlocksAsText(blocks)
                             sb.append("----- Page ${index + 1} (${if (fromLayer) "text layer" else "OCR · " + engine.id}) -----\n")
                             sb.append(text.ifBlank { "[no text found]" })
                             sb.append("\n\n")
@@ -126,6 +147,7 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
                 } else {
                     embedded.forEachIndexed { i, t ->
                         pages = i + 1
+                        allBlocks.addAll(textLayerBlocks(i + 1, t, "text-layer"))
                         sb.append("----- Page ${i + 1} (text layer) -----\n")
                         sb.append(t.ifBlank { "[no text]" })
                         sb.append("\n\n")
@@ -141,7 +163,18 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
                             "Reading document", "OCR (${engine.label})…"
                         )
                         pages = 1
-                        val text = OcrEngine.recognize(ctx, bmp, engine, lang).trim()
+                        val blocks = try {
+                            OcrEngine.recognizeBlocks(ctx, bmp, 1, engine, lang)
+                        } catch (t: Throwable) {
+                            listOf(
+                                OcrBlock(
+                                    1, "[OCR failed: ${t.message}]",
+                                    null, null, null, null, -1f, engine.id
+                                )
+                            )
+                        }
+                        allBlocks.addAll(blocks)
+                        val text = joinBlocksAsText(blocks)
                         sb.append("----- OCR result (${engine.label}) -----\n")
                         sb.append(text.ifBlank { "[no text found]" }).append("\n")
                     } else {
@@ -160,10 +193,40 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
             withContext(Dispatchers.IO) { outFile.writeText(sb.toString()) }
             Outputs.publishToDownloads(ctx, outFile, "text/plain")
 
+            // ── Document Knowledge Representation ──────────────────────────
+            // Reconstructs structure + relationships from the blocks above.
+            // Never fails the read job: on any problem we keep the plain text.
+            var dkrOut: File? = null
+            if (allBlocks.isNotEmpty()) {
+                try {
+                    Notifications.progress(
+                        ctx, Notifications.CH_JOBS, Notifications.ID_READ,
+                        "Reading document", "Reconstructing document structure…"
+                    )
+                    val dkr = buildDkr(allBlocks, name, kind, pages, engine)
+                    withContext(Dispatchers.IO) {
+                        DkrStore.save(ctx, name, dkr)?.let { stored ->
+                            val shared = File(Outputs.outputsDir(ctx), Outputs.uniqueName("dkr-$name", "json"))
+                            shared.writeText(stored.readText())
+                            Outputs.publishToDownloads(ctx, shared, "application/json")
+                            dkrOut = shared
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Notifications.progress(
+                        ctx, Notifications.CH_JOBS, Notifications.ID_READ,
+                        "Reading document", "(structure reconstruction skipped: ${t.message})"
+                    )
+                }
+            }
+
+            val outputs = mutableListOf(outFile.absolutePath)
+            dkrOut?.let { outputs.add(it.absolutePath) }
             HistoryStore.add(
                 ctx, "read", "Read: $name",
-                "$pages page(s) • ${ModelStore.sizeMb(outFile.length())} • mode: $mode",
-                listOf(outFile.absolutePath)
+                "$pages page(s) • ${ModelStore.sizeMb(outFile.length())} • mode: $mode" +
+                    (if (dkrOut != null) " • structure reconstructed (DKR JSON)" else ""),
+                outputs
             )
             Notifications.done(
                 ctx, Notifications.ID_READ,
@@ -196,6 +259,47 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
         const val KEY_WIDTH = "width"
         const val KEY_OUT = "out"
         const val UNIQUE_NAME = "job-read"
+
+        /** A PDF text-layer page becomes line blocks (no geometry — honest). */
+        private fun textLayerBlocks(page: Int, layerText: String, engine: String): List<OcrBlock> =
+            layerText.split('\n')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { OcrBlock(page, it, null, null, null, null, -1f, engine) }
+
+        /**
+         * Structure → context → deterministic relations. Independent layers:
+         * each can be improved without touching OCR or the others.
+         */
+        private fun buildDkr(
+            blocks: List<OcrBlock>,
+            name: String,
+            kind: String,
+            pages: Int,
+            engine: OcrEngine.Engine
+        ): Dkr {
+            val analysis = StructureAnalyzer.analyze(blocks)
+            val elements = ContextBuilder.withLocalContext(analysis.elements)
+            val docCtx = ContextBuilder.documentContext(elements, maxOf(pages, analysis.pages.size))
+            val engines = blocks.map { it.engine }.distinct()
+            val meta = DocMeta(
+                name = name,
+                sourceKind = kind,
+                createdAtMs = System.currentTimeMillis(),
+                pageCount = maxOf(pages, analysis.pages.size),
+                engines = engines
+            )
+            val relations = SemanticEnricher.heuristicRelations(elements)
+            return Dkr(
+                schemaVersion = 1,
+                document = meta,
+                visual = analysis.pages,
+                documentContext = docCtx,
+                elements = elements,
+                relationships = relations,
+                outline = analysis.outline
+            )
+        }
 
         /** Fail fast (with an actionable message) when the picked model isn't on-device. */
         private fun requireOcrModel(ctx: Context, engine: OcrEngine.Engine, lang: String) {

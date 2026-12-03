@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.util.Log
 import org.json.JSONObject
+import com.gencard.mobile.OcrBlock
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import java.util.concurrent.locks.ReentrantLock
@@ -86,13 +87,30 @@ object TrocrEngine {
     /** Whole page → text (lines joined by \n). Loads the engine on demand. */
     fun recognize(ctx: Context, bitmap: Bitmap, onLine: (Int, Int) -> Unit = { _, _ -> }): String {
         ensure(ctx)
-        lock.withLock { return recognizeLocked(bitmap, onLine) }
+        lock.withLock {
+            val out = StringBuilder()
+            recognizeBlocksLocked(bitmap, onLine).forEach { b ->
+                if (out.isNotEmpty()) out.append('\n')
+                out.append(b.text)
+            }
+            return out.toString()
+        }
     }
 
-    private fun recognizeLocked(bitmap: Bitmap, onLine: (Int, Int) -> Unit): String {
-        val lines = splitLines(bitmap)
-        val out = StringBuilder()
-        lines.forEachIndexed { i, line ->
+    /**
+     * Whole page → structured line blocks WITH their y-bounds on the page
+     * (TrOCR runs line-by-line, so every block's evidence region is exact).
+     * Layout-aware entry point for the Document Knowledge Representation.
+     */
+    fun recognizeBlocks(ctx: Context, bitmap: Bitmap, onLine: (Int, Int) -> Unit = { _, _ -> }): List<OcrBlock> {
+        ensure(ctx)
+        lock.withLock { return recognizeBlocksLocked(bitmap, onLine) }
+    }
+
+    private fun recognizeBlocksLocked(bitmap: Bitmap, onLine: (Int, Int) -> Unit): List<OcrBlock> {
+        val out = mutableListOf<OcrBlock>()
+        val lines = splitLinesWithBounds(bitmap)
+        lines.forEachIndexed { i, (y0, y1, line) ->
             onLine(i + 1, lines.size)
             val text = try {
                 ocrLine(line)
@@ -101,12 +119,18 @@ object TrocrEngine {
                 ""
             }
             if (text.isNotBlank()) {
-                if (out.isNotEmpty()) out.append('\n')
-                out.append(text)
+                out.add(
+                    OcrBlock(
+                        page = 0, text = text,
+                        xmin = 0f, ymin = y0.toFloat(),
+                        xmax = bitmap.width.toFloat(), ymax = y1.toFloat(),
+                        confidence = -1f, engine = "trocr"
+                    )
+                )
             }
             line.recycle()
         }
-        return out.toString()
+        return out
     }
 
     // ── per-line recognition ───────────────────────────────────────────────
@@ -312,7 +336,7 @@ object TrocrEngine {
 
     // ── line segmentation (horizontal ink projection) ─────────────────────
 
-    fun splitLines(page: Bitmap, maxLines: Int = 40): List<Bitmap> {
+    fun splitLinesWithBounds(page: Bitmap, maxLines: Int = 40): List<Triple<Int, Int, Bitmap>> {
         val w = page.width; val h = page.height
         val scale = if (max(w, h) > 1600) 1600f / max(w, h) else 1f
         val sw = max(1, (w * scale).toInt())
@@ -393,7 +417,15 @@ object TrocrEngine {
             val y1 = (((b + pad).coerceAtMost(sh - 1) + 1) / scale).toInt()
             val lineH = (y1 - y0).coerceIn(8, page.height)
             if (lineH < 8) return@mapNotNull null
-            Bitmap.createBitmap(page, 0, y0.coerceIn(0, page.height - 1), page.width, lineH)
+            Triple(
+                y0.coerceIn(0, page.height - 1),
+                (y0 + lineH).coerceAtMost(page.height),
+                Bitmap.createBitmap(page, 0, y0.coerceIn(0, page.height - 1), page.width, lineH)
+            )
         }
     }
+
+    /** Plain crops (no bounds) — kept for callers that only need the bitmaps. */
+    fun splitLines(page: Bitmap, maxLines: Int = 40): List<Bitmap> =
+        splitLinesWithBounds(page, maxLines).map { it.third }
 }

@@ -16,11 +16,20 @@ import com.gencard.mobile.CardSanitizer
 import com.gencard.mobile.HistoryStore
 import com.gencard.mobile.HtmlRenderer
 import com.gencard.mobile.LlmEngine
+import com.gencard.mobile.ModelCatalog
 import com.gencard.mobile.Notifications
+import com.gencard.mobile.OcrBlock
+import com.gencard.mobile.joinBlocksAsText
 import com.gencard.mobile.Outputs
 import com.gencard.mobile.PdfTools
 import com.gencard.mobile.PdfWriter
 import com.gencard.mobile.Query
+import com.gencard.mobile.dkr.ContextBuilder
+import com.gencard.mobile.dkr.Dkr
+import com.gencard.mobile.dkr.DkrStore
+import com.gencard.mobile.dkr.DocMeta
+import com.gencard.mobile.dkr.SemanticEnricher
+import com.gencard.mobile.dkr.StructureAnalyzer
 import com.gencard.mobile.graphrag.GraphRag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -69,11 +78,27 @@ class CardsJobWorker(ctx: Context, params: WorkerParameters) :
             // ── 1. get the document text ────────────────────────────────────
             Notifications.progress(ctx, Notifications.CH_JOBS, Notifications.ID_CARDS,
                 "Generating study cards", "Reading document…")
-            val text = withContext(Dispatchers.IO) { readDocumentText(ctx, uri, rawName) }
+            val (text, dkr0) = withContext(Dispatchers.IO) { readDocument(ctx, uri, rawName) }
             if (text.isBlank()) throw IllegalStateException("No readable text found in this document.")
 
-            // ── 2. build (or reuse) the GraphRAG index ─────────────────────
-            val docId = GraphRag.indexDocument(ctx, name, text) { stage, done, total ->
+            // Refine the DKR with the local SLM when it is downloaded. This runs
+            // BEFORE indexing so the SLM loads once for enrich + extraction.
+            var dkr = dkr0
+            if (dkr != null && ModelCatalog.isComplete(ctx, ModelCatalog.LLM)) {
+                try {
+                    dkr = SemanticEnricher.enrichWithLlm(ctx, dkr, maxCalls = 6) { stage ->
+                        Notifications.progress(ctx, Notifications.CH_JOBS, Notifications.ID_CARDS,
+                            "Generating study cards", stage)
+                    }
+                    DkrStore.save(ctx, rawName, dkr)
+                } catch (_: Throwable) {
+                    // enrichment is optional — heuristic relations remain, nothing breaks
+                }
+            }
+
+            // With a DKR present, chunks are RECONSTRUCTED ELEMENTS carrying
+            // their section heading chain (structure-aware indexing).
+            val docId = GraphRag.indexDocument(ctx, name, text, dkr = dkr) { stage, done, total ->
                 val msg = if (total > 1) "$stage — $done/$total" else stage
                 Notifications.progress(ctx, Notifications.CH_JOBS, Notifications.ID_CARDS,
                     "Generating study cards", msg)
@@ -81,7 +106,7 @@ class CardsJobWorker(ctx: Context, params: WorkerParameters) :
 
             // ── 3. generate cards with the SLM over retrieved context ──────
             val cards = mutableListOf<CardSanitizer.Card>()
-            val triedTopics = seededTopics(topic, text, nCards)
+            val triedTopics = seededTopics(topic, text, dkr, nCards)
             for (i in 0 until nCards) {
                 Notifications.progress(ctx, Notifications.CH_JOBS, Notifications.ID_CARDS,
                     "Generating study cards", "card ${i + 1}/$nCards — retrieving + writing…")
@@ -148,14 +173,16 @@ class CardsJobWorker(ctx: Context, params: WorkerParameters) :
 
     // ── helpers ─────────────────────────────────────────────────────────────
 
-    /** PDF → text layer, falling back to PP-OCRv4 for scanned pages. */
-    private suspend fun readDocumentText(ctx: Context, uri: Uri, rawName: String): String {
+    /** PDF/image → text + structured blocks; also builds the DKR. */
+    private suspend fun readDocument(ctx: Context, uri: Uri, rawName: String): Pair<String, Dkr?> {
         val isTxt = rawName.lowercase().endsWith(".txt") ||
             rawName.lowercase().endsWith(".md")
         if (isTxt) {
-            return ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                 ?: throw IllegalStateException("Cannot open picked file")
+            return text to buildDkrFromLines(text, rawName, "txt")
         }
+        val blocks = mutableListOf<OcrBlock>()
         val sb = StringBuilder()
         if (rawName.lowercase().endsWith(".pdf")) {
             val embedded = PdfTools.extractEmbeddedText(ctx, uri)
@@ -163,17 +190,25 @@ class CardsJobWorker(ctx: Context, params: WorkerParameters) :
                 val layer = embedded.getOrNull(index)?.trim().orEmpty()
                 sb.append("----- Page ${index + 1} -----\n")
                 if (layer.length >= 40) {
+                    blocks.addAll(
+                        layer.split('\n')
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .map { OcrBlock(index + 1, it, null, null, null, null, -1f, "text-layer") }
+                    )
                     sb.append(layer)
                 } else {
                     // scanned page → local PP-OCRv4 (printed) if available
-                    val ocr = try {
-                        com.gencard.mobile.PaddleOcrEngine.recognize(ctx, bmp)
+                    val pageBlocks = try {
+                        com.gencard.mobile.PaddleOcrEngine.recognizeBlocks(ctx, bmp)
+                            .map { it.copy(page = index + 1) }
                     } catch (t: Throwable) {
                         if (layer.isBlank()) throw IllegalStateException(
                             "Scanned page needs the PP-OCRv4 model — download it in the Models tab (~16 MB)."
-                        ) else layer
+                        ) else emptyList()
                     }
-                    sb.append(ocr.ifBlank { layer.ifBlank { "[no text]" } })
+                    blocks.addAll(pageBlocks)
+                    sb.append(joinBlocksAsText(pageBlocks).ifBlank { layer.ifBlank { "[no text]" } })
                 }
                 sb.append("\n\n")
                 bmp.recycle()
@@ -182,25 +217,83 @@ class CardsJobWorker(ctx: Context, params: WorkerParameters) :
             // plain image → OCR
             val bmp = com.gencard.mobile.Images.loadScaled(ctx, uri, 2400)
             try {
-                sb.append(
-                    try {
-                        com.gencard.mobile.PaddleOcrEngine.recognize(ctx, bmp)
-                    } catch (t: Throwable) {
-                        throw IllegalStateException(
-                            "Image OCR needs the PP-OCRv4 model — download it in the Models tab (~16 MB)."
-                        )
-                    }
-                )
+                val pageBlocks = try {
+                    com.gencard.mobile.PaddleOcrEngine.recognizeBlocks(ctx, bmp)
+                        .map { it.copy(page = 1) }
+                } catch (t: Throwable) {
+                    throw IllegalStateException(
+                        "Image OCR needs the PP-OCRv4 model — download it in the Models tab (~16 MB)."
+                    )
+                }
+                blocks.addAll(pageBlocks)
+                sb.append(joinBlocksAsText(pageBlocks))
             } finally {
                 bmp.recycle()
             }
         }
-        return sb.toString()
+        val text = sb.toString()
+        val dkr = if (blocks.isEmpty()) null else try {
+            buildDkr(
+                blocks,
+                rawName.substringBeforeLast('.'),
+                if (rawName.lowercase().endsWith(".pdf")) "pdf" else "image"
+            )
+        } catch (_: Throwable) {
+            null
+        }
+        return text to dkr
     }
 
-    /** The user's topic first; otherwise stable pseudo-topics spread over the doc. */
-    private fun seededTopics(topic: String, text: String, n: Int): List<String> {
+    /** TXT/MD files get a lightweight DKR too (line blocks, no geometry). */
+    private fun buildDkrFromLines(text: String, rawName: String, kind: String): Dkr? = try {
+        val blocks = text.split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { OcrBlock(1, it, null, null, null, null, -1f, "text-file") }
+        if (blocks.isEmpty()) null else buildDkr(blocks, rawName.substringBeforeLast('.'), kind)
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Structure → context → deterministic relations (independent layers). */
+    private fun buildDkr(blocks: List<OcrBlock>, name: String, kind: String): Dkr {
+        val analysis = StructureAnalyzer.analyze(blocks)
+        val elements = ContextBuilder.withLocalContext(analysis.elements)
+        val docCtx = ContextBuilder.documentContext(elements, analysis.pages.size)
+        val meta = DocMeta(
+            name = name,
+            sourceKind = kind,
+            createdAtMs = System.currentTimeMillis(),
+            pageCount = analysis.pages.size,
+            engines = blocks.map { it.engine }.distinct()
+        )
+        return Dkr(
+            schemaVersion = 1,
+            document = meta,
+            visual = analysis.pages,
+            documentContext = docCtx,
+            elements = elements,
+            relationships = SemanticEnricher.heuristicRelations(elements),
+            outline = analysis.outline
+        )
+    }
+
+    /**
+     * The user's topic first; otherwise topics from the DKR outline (REAL
+     * document structure) when available, falling back to word frequency.
+     */
+    private fun seededTopics(topic: String, text: String, dkr: Dkr?, n: Int): List<String> {
         if (topic.isNotBlank()) return listOf(topic)
+        if (dkr != null) {
+            val headings = dkr.outline.filter { it.level <= 2 }.map { it.title }
+            if (headings.isNotEmpty()) {
+                val out = mutableListOf<String>()
+                for (i in 0 until n) {
+                    out.add("explain the section \"${headings[i % headings.size]}\" from this document")
+                }
+                return out
+            }
+        }
         val words = text.lowercase()
             .replace(Regex("[^a-z\\u00C0-\\uFFFF ]"), " ")
             .split(Regex("\\s+"))

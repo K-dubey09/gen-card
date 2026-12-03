@@ -40,6 +40,9 @@ object GraphRag {
      * graph merge (dedupe entities) → embed entities → link chunks →
      * community detection → SLM community summaries.
      *
+     * @param dkr optional Document Knowledge Representation — when present,
+     *             chunks come from reconstructed elements with section
+     *             context (structure-aware indexing) instead of raw text.
      * @param maxChunks hard cap per run so a 500-page PDF cannot run forever;
      *                  the user can re-run to extend the same index.
      */
@@ -47,6 +50,7 @@ object GraphRag {
         ctx: Context,
         docName: String,
         fullText: String,
+        dkr: com.gencard.mobile.dkr.Dkr? = null,
         maxChunks: Int = 48,
         onProgress: (stage: String, done: Int, total: Int) -> Unit
     ): Long {
@@ -59,7 +63,10 @@ object GraphRag {
         }
 
         onProgress("chunking", 0, 1)
-        val chunks = Chunker.chunk(fullText).take(maxChunks)
+        val chunks = (
+            if (dkr != null) Chunker.chunkDkr(dkr, maxChunks)
+            else Chunker.chunk(fullText)
+            ).take(maxChunks)
         if (chunks.isEmpty()) throw IllegalStateException("No readable text found to index.")
         val docId = store.insertDoc(docName, hash, chunks.size)
 

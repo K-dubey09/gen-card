@@ -195,23 +195,78 @@ resident; deleting the app is the only thing that erases a model.
 The engines are sequenced so the **big model is never resident together with
 another model** — this is what keeps the pipeline alive on 4 GB devices.
 
+## 9.5 The Document Knowledge Representation between OCR and GraphRAG
+
+The indexer used to consume raw OCR text. Now the flow is:
+
+```
+Document input (PDF · image · scanned page · TXT)
+   │
+   ▼
+Visual perception  —  OcrEngine.recognizeBlocks(): text + bbox + confidence
+   │                  (PP-OCRv4 det boxes · TrOCR line bounds · Tesseract line iterator · text layer)
+   ▼
+dkr/StructureAnalyzer  —  reading order (rows + conservative column split),
+   │                      headings (box height), chapter/section subtitles,
+   │                      paragraphs (geometry + lexical merge), lists, tables,
+   │                      equations, footnotes, figure regions (whitespace bands)
+   ▼
+dkr/ContextBuilder  —  local (prev/next) · section (heading chain) ·
+   │                   document (title/chapter/section) context levels
+   ▼
+dkr/SemanticEnricher  —  deterministic relations (caption→figure "describes",
+   │                     in-text "references Figure 4.2", heading defines_scope,
+   │                     labels inside figure regions)  [EXTRACTED/HEURISTIC]
+   │                     + optional SLM refinement with a hard honesty gate:
+   │                     every INFERRED relation must quote verbatim supporting
+   │                     text from its source element, else it is dropped
+   ▼
+Dkr (JSON, two layers)  —  visual evidence layer + reconstructed knowledge layer
+   │
+   ├─► Cards tab: Chunker.chunkDkr() → section-aware chunks
+   │   ("[Section: Chapter > Sub] " prefixes) → GraphRAG index;
+   │   card topics seeded from the real outline
+   └─► Read tab: dkr-*.json output — traceable intermediate form
+```
+
+Why this matters for retrieval quality: chunks now carry their position in
+the document's hierarchy, so the embedder matches *meaningful* units ("the
+light-dependent reactions inside Photosynthesis > Light reactions") instead
+of floating fragments. Why it matters for correctness: the OCR evidence
+(boxes, confidence, reading order) inside the DKR is never overwritten — the
+SLM can only ADD annotations carrying provenance, so a bad caption→figure
+association can be traced to the exact layer and fixed there without
+touching OCR or retraining anything.
+
+Code: `dkr/Dkr.kt` (model + JSON), `dkr/StructureAnalyzer.kt`,
+`dkr/ContextBuilder.kt`, `dkr/SemanticEnricher.kt`, `dkr/DkrStore.kt`;
+structured OCR entry `OcrEngine.recognizeBlocks()`; worked example
+`android-app/samples/sample-dkr.json`; JVM smoke test
+`android-app/dkr-smoke/main.kt` (20 checks, no device needed).
+
 ## 10. Code map (all under `android-app/app/src/main/java/com/gencard/mobile/`)
 
 | File | Role |
 | --- | --- |
 | `ModelCatalog.kt` | Verified URL + byte-size manifest for every bundle |
-| `work/ModelDownloadWorker.kt` | Multi-file resumable downloader, size-verified atomic swap |
-| `PaddleOcrEngine.kt` | PP-OCRv4: DBNet det → boxes → cls → CTC rec (pure Android SDK, no OpenCV) |
-| `TrocrEngine.kt` | TrOCR: line segmentation → encoder → KV-cached decoder loop |
+| `work/ModelDownloadWorker.kt` | Multi-file resumable downloader (serial queue, pause/cancel, 429-aware backoff), size-verified atomic swap |
+| `OcrBlock.kt` | One recognized unit + bbox + confidence + engine (the DKR atom); reading-order text join |
+| `dkr/Dkr.kt` | Two-layer document model (visual evidence + knowledge) with provenance |
+| `dkr/StructureAnalyzer.kt` | Deterministic structure reconstruction (FORM/POSITION) |
+| `dkr/ContextBuilder.kt` | Element/local/section/document context levels |
+| `dkr/SemanticEnricher.kt` | Evidence-anchored relations + gated SLM refinement |
+| `dkr/DkrStore.kt` | filesDir/dkr persistence |
+| `PaddleOcrEngine.kt` | PP-OCRv4: DBNet det → boxes (+score) → cls → CTC rec (pure Android SDK, no OpenCV) |
+| `TrocrEngine.kt` | TrOCR: line segmentation (with bounds) → encoder → KV-cached decoder loop |
 | `BpeTokenizer.kt` | Byte-level BPE (GPT-2/RoBERTa) from `tokenizer.json` |
-| `OcrEngine.kt` | Engine facade: user choice + local-storage ⇄ RAM lifecycle |
+| `OcrEngine.kt` | Engine facade: user choice + local-storage ⇄ RAM lifecycle + `recognizeBlocks()` |
 | `LlmEngine.kt` | MediaPipe LlmInference wrapper (ChatML one-shot calls) |
-| `graphrag/Chunker.kt` | Page-aware chunking |
+| `graphrag/Chunker.kt` | Page-aware chunking + DKR element chunking (section-aware) |
 | `graphrag/WordPieceTokenizer.kt` | BERT WordPiece for MiniLM |
 | `graphrag/Embedder.kt` | MiniLM int8 sessions + pooling + vector/blob math |
 | `graphrag/GraphStore.kt` | SQLite schema: the vector db + property graph |
 | `graphrag/EntityExtractor.kt` | SLM → JSON entities/relations, lenient parsing |
 | `graphrag/CommunityBuilder.kt` | Label propagation + SLM summaries |
-| `graphrag/GraphRag.kt` | Index orchestration + local/global retrieval + context packing |
+| `graphrag/GraphRag.kt` | Index orchestration (+ optional DKR) + local/global retrieval + context packing |
 | `CardSanitizer.kt` | Web-compatible card JSON sanitizer (Kotlin port) |
 | `work/CardsJobWorker.kt` | End-to-end background job: doc → index → cards → JSON/PNG/PDF |

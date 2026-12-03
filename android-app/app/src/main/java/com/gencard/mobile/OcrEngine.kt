@@ -75,6 +75,50 @@ object OcrEngine {
         }
     }
 
+    /**
+     * Tesseract with LAYOUT: one block per recognized text line, with the
+     * line's bounding box and mean word confidence. Falls back to a single
+     * whole-page block when the result iterator is unavailable.
+     */
+    fun recognizeTessBlocks(ctx: Context, bitmap: Bitmap, tag: String): List<OcrBlock> {
+        ensureTess(ctx, tag)
+        synchronized(lock) {
+            val api = tess ?: throw IllegalStateException("OCR engine not loaded")
+            api.setImage(bitmap)
+            val text = api.getUTF8Text() ?: ""
+            val iterator = try { api.getResultIterator() } catch (_: Throwable) { null }
+            if (iterator == null || text.isBlank()) {
+                return listOf(
+                    OcrBlock(0, text.trim(), null, null, null, null, -1f, "tess")
+                )
+            }
+            val out = mutableListOf<OcrBlock>()
+            try {
+                val lvl = TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE
+                iterator.begin()
+                do {
+                    val line = iterator.getUTF8Text(lvl)?.trim() ?: ""
+                    if (line.isEmpty()) continue
+                    val rect = iterator.getBoundingRect(lvl)
+                    val conf = iterator.confidence(lvl) // 0..100
+                    out.add(
+                        OcrBlock(
+                            page = 0, text = line,
+                            xmin = rect.left.toFloat(), ymin = rect.top.toFloat(),
+                            xmax = rect.right.toFloat(), ymax = rect.bottom.toFloat(),
+                            confidence = if (conf in 0f..100f) conf / 100f else -1f,
+                            engine = "tess"
+                        )
+                    )
+                } while (iterator.next(lvl))
+            } finally {
+                try { iterator.delete() } catch (_: Throwable) {}
+            }
+            return if (out.isEmpty()) listOf(OcrBlock(0, text.trim(), null, null, null, null, -1f, "tess"))
+            else out
+        }
+    }
+
     // ── unified dispatch ────────────────────────────────────────────────────
 
     /**
@@ -109,6 +153,25 @@ object OcrEngine {
         PaddleOcrEngine.release(reason)
         TrocrEngine.release(reason)
         Log.i(TAG, "OCR models unloaded from RAM (reason: $reason)")
+    }
+
+    /**
+     * Structured recognition: same engines, but returns [OcrBlock]s with the
+     * page's visual evidence (text + bbox + confidence) instead of plain text.
+     * This is the entry point of the Document Knowledge Representation
+     * pipeline; the plain-text path above is a join over these blocks.
+     */
+    fun recognizeBlocks(
+        ctx: Context,
+        bitmap: Bitmap,
+        page: Int,
+        engine: Engine,
+        tessLang: String = "eng",
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): List<OcrBlock> = when (engine) {
+        Engine.PPOCR -> PaddleOcrEngine.recognizeBlocks(ctx, bitmap, onProgress).map { it.copy(page = page) }
+        Engine.TROCR -> TrocrEngine.recognizeBlocks(ctx, bitmap, onProgress).map { it.copy(page = page) }
+        Engine.TESS -> recognizeTessBlocks(ctx, bitmap, tessLang).map { it.copy(page = page) }
     }
 
     private const val TAG = "OcrEngine"

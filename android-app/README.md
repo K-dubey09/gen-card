@@ -74,10 +74,62 @@ usage afterwards).
 | Tab | Purpose |
 | --- | --- |
 | **Create** | Paste HTML/JSON or pick a `.html`/`.json` file → render PNG and/or PDF at 720/1080/1240 px width. |
-| **Read** | Pick a PDF or image → extract text. Pages with a digital text layer use it; the rest go through the OCR engine you picked: **PP-OCRv4** (printed), **TrOCR** (handwriting) or **Tesseract** (language packs). Result shown live + saved as `.txt`. |
-| **Cards** | Pick a PDF/TXT/image (+ optional topic, 4-12 cards) → GraphRAG index (chunk → embed → SLM entity/relation extraction → communities) → one SLM call per card over ≤1.9k chars of cited context → **cards `.json`** (GenCard-web compatible) + printable study sheet as PNG + PDF. |
-| **Models** | Download/delete every model bundle (AI models + Tesseract packs). Shows exact size stored on local storage. |
+| **Read** | Pick a PDF or image → extract text. Pages with a digital text layer use it; the rest go through the OCR engine you picked: **PP-OCRv4** (printed), **TrOCR** (handwriting) or **Tesseract** (language packs). Result shown live + saved as `.txt` **and** as a Document Knowledge Representation (`.json`) — see below. |
+| **Cards** | Pick a PDF/TXT/image (+ optional topic, 4-12 cards) → **DKR** (structure + context reconstruction) → GraphRAG index (structure-aware chunks → embed → SLM entity/relation extraction → communities) → one SLM call per card over ≤1.9k chars of cited context → **cards `.json`** (GenCard-web compatible) + printable study sheet as PNG + PDF. |
+| **Models** | Every model as a stable card with Download / Pause / Cancel / Resume / Repair / Delete, a **serial download queue** (one at a time, rest show "Queued ⏳"), live percentage progress, and per-model language-pack sections. Packs shared by several features sit in the **Common** card below the AI models. |
 | **History** | All background jobs with their output files; `Open PNG/PDF/TXT/JSON` buttons. |
+
+## Document Knowledge Representation (DKR) — document intelligence, not just OCR
+
+GenCard Mobile does not treat a document as a bag of characters. Between the
+OCR engines and GraphRAG sits a **Document Knowledge Representation** layer
+(`com.gencard.mobile.dkr`) that reconstructs the page the way a reader
+understands it — while keeping the original evidence intact:
+
+* **Visual layer** (`visual.pages[].blocks`) — every recognized text unit with
+  page, bounding box, reading order, OCR confidence and the engine that
+  produced it (`ppocr` / `trocr` / `tess` / `text-layer`). Pure evidence,
+  never overwritten.
+* **Knowledge layer** (`document_context` + `elements` + `relationships` +
+  `outline`) — reconstructed structure: headings (by box height), chapter /
+  section subtitles, paragraphs (geometric + lexical merging), lists, tables,
+  equations, footnotes, **figure regions** (large whitespace bands — recorded
+  as regions, never interpreted), captions; section heading chains per
+  element; local/section/document context; and typed relations.
+
+Six dimensions per the product spec — content, form, position, context,
+relationships, intent — map onto: `content` (element text), `type` (form),
+`bbox`+`page`+`reading_order` (position), `section_path`+`local_context`+
+`document_context` (context), `relationships` (connections), `role`
+(intent: definition / conceptual_explanation / evidence / example / …).
+
+**Provenance discipline** (context must never be invented to fill gaps):
+
+| Provenance | Meaning | Example |
+| --- | --- | --- |
+| `EXTRACTED` | read off the document by pattern/geometry | caption "Figure 4.2" adjacent to a figure region; paragraph text citing "Figure 4.2" |
+| `HEURISTIC` | deterministic analyzer rule | heading detected by box height; heading defines_scope |
+| `INFERRED` | local SLM judgment — **must quote verbatim supporting text**, dropped otherwise | "this paragraph gives_example that paragraph (quote: …)" |
+
+Every element points back to its evidence blocks (`evidence_block_ids`), so a
+wrong association can be traced to the layer that introduced it and fixed
+there — OCR, structure, or semantics are independently improvable.
+
+Where it is built and used:
+
+* **Read tab** — after OCR, `StructureAnalyzer → ContextBuilder →
+  SemanticEnricher` runs deterministically (no SLM needed); the DKR JSON is
+  stored in `filesDir/dkr/` and shared to outputs as `dkr-*.json`.
+* **Cards tab** — if the SLM (Qwen2.5-1.5B) is downloaded, the DKR is refined
+  with evidence-verified roles/relations (≤6 SLM calls), then
+  `Chunker.chunkDkr` feeds **section-aware chunks** into the GraphRAG index
+  (`[Section: Chapter > Subsection]` prefixes give retrieval real context),
+  and card topics are seeded from the real outline instead of word frequency.
+
+A worked example lives in [`samples/sample-dkr.json`](samples/sample-dkr.json)
+(the photosynthesis textbook page) and a JVM smoke test that verifies the
+whole deterministic pipeline in [`dkr-smoke/main.kt`](dkr-smoke/main.kt)
+(compile with `kotlinc` + run — no Android device needed).
 
 ## JSON card spec
 

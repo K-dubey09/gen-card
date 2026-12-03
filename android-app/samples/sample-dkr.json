@@ -1,0 +1,350 @@
+{
+  "schema_version": 1,
+  "document": {
+    "name": "photosynthesis.pdf",
+    "source_kind": "pdf",
+    "created_at": 0,
+    "page_count": 2,
+    "engines": [
+      "ppocr",
+      "text-layer"
+    ]
+  },
+  "document_context": {
+    "title": "Photosynthesis",
+    "subject": null,
+    "chapter": "Biology · Chapter 4 · Section 4.2",
+    "section": "Biology · Chapter 4 · Section 4.2",
+    "page_count": 2,
+    "inferred_fields": []
+  },
+  "outline": [
+    {
+      "id": "e1",
+      "title": "Photosynthesis",
+      "level": 2,
+      "page": 1
+    },
+    {
+      "id": "e2",
+      "title": "Biology · Chapter 4 · Section 4.2",
+      "level": 3,
+      "page": 1
+    }
+  ],
+  "elements": [
+    {
+      "id": "e1",
+      "type": "heading",
+      "role": "unknown",
+      "content": "Photosynthesis",
+      "page": 1,
+      "bbox": [
+        100,
+        80,
+        700,
+        130
+      ],
+      "level": 2,
+      "section_path": [
+        "Photosynthesis"
+      ],
+      "reading_order": 0,
+      "local_context": "after: Plants use light energy to convert carbon dioxide and water into glucose and oxygen. This process is called photosynthesis and it happens inside the chloroplast",
+      "evidence_block_ids": [
+        "b1-0"
+      ],
+      "confidence": 0.92,
+      "provenance": "HEURISTIC",
+      "role_provenance": "HEURISTIC"
+    },
+    {
+      "id": "e2",
+      "type": "heading",
+      "role": "unknown",
+      "content": "Biology · Chapter 4 · Section 4.2",
+      "page": 1,
+      "bbox": [
+        100,
+        140,
+        640,
+        168
+      ],
+      "level": 3,
+      "section_path": [
+        "Biology · Chapter 4 · Section 4.2"
+      ],
+      "reading_order": 1,
+      "local_context": "after: Plants use light energy to convert carbon dioxide and water into glucose and oxygen. This process is called photosynthesis and it happens inside the chloroplast",
+      "evidence_block_ids": [
+        "b1-1"
+      ],
+      "confidence": 0.92,
+      "provenance": "HEURISTIC",
+      "role_provenance": "HEURISTIC"
+    },
+    {
+      "id": "e3",
+      "type": "paragraph",
+      "role": "unknown",
+      "content": "Plants use light energy to convert carbon dioxide and water into glucose and oxygen. This process is called photosynthesis and it happens inside the chloroplasts of green plant cells.",
+      "page": 1,
+      "bbox": [
+        100,
+        200,
+        920,
+        310
+      ],
+      "level": null,
+      "section_path": [
+        "Photosynthesis",
+        "Biology · Chapter 4 · Section 4.2"
+      ],
+      "reading_order": 2,
+      "local_context": "after: Figure 4.2 — Overview of photosynthesis",
+      "evidence_block_ids": [
+        "b1-2",
+        "b1-3",
+        "b1-4"
+      ],
+      "confidence": 0.92,
+      "provenance": "HEURISTIC",
+      "role_provenance": "HEURISTIC"
+    },
+    {
+      "id": "e4",
+      "type": "figure",
+      "role": "visual",
+      "content": "",
+      "page": 1,
+      "bbox": [
+        100,
+        322,
+        920,
+        518
+      ],
+      "level": null,
+      "section_path": [
+        "Photosynthesis",
+        "Biology · Chapter 4 · Section 4.2"
+      ],
+      "reading_order": 3,
+      "local_context": "before: Plants use light energy to convert carbon dioxide and water into glucose and oxygen. This process is called photosynthesis and it happens inside the chloroplast | after: Figure 4.2 — Overview of photosynthesis",
+      "evidence_block_ids": [],
+      "confidence": 0.3,
+      "provenance": "HEURISTIC",
+      "role_provenance": "HEURISTIC"
+    },
+    {
+      "id": "e5",
+      "type": "caption",
+      "role": "visual",
+      "content": "Figure 4.2 — Overview of photosynthesis",
+      "page": 1,
+      "bbox": [
+        100,
+        530,
+        620,
+        558
+      ],
+      "level": null,
+      "section_path": [
+        "Photosynthesis",
+        "Biology · Chapter 4 · Section 4.2"
+      ],
+      "reading_order": 4,
+      "local_context": "before: Plants use light energy to convert carbon dioxide and water into glucose and oxygen. This process is called photosynthesis and it happens inside the chloroplast | after: As shown in Figure 4.2, sunlight is captured by chlorophyll and the light-dependent reactions produce ATP and NADPH for the Calvin cycle to build sugar molecule",
+      "evidence_block_ids": [
+        "b1-5"
+      ],
+      "confidence": 0.92,
+      "provenance": "EXTRACTED",
+      "role_provenance": "EXTRACTED"
+    },
+    {
+      "id": "e6",
+      "type": "paragraph",
+      "role": "unknown",
+      "content": "As shown in Figure 4.2, sunlight is captured by chlorophyll and the light-dependent reactions produce ATP and NADPH for the Calvin cycle to build sugar molecules from carbon dioxide.",
+      "page": 1,
+      "bbox": [
+        100,
+        590,
+        910,
+        660
+      ],
+      "level": null,
+      "section_path": [
+        "Photosynthesis",
+        "Biology · Chapter 4 · Section 4.2"
+      ],
+      "reading_order": 5,
+      "local_context": "before: Figure 4.2 — Overview of photosynthesis",
+      "evidence_block_ids": [
+        "b1-6",
+        "b1-7",
+        "b2-0"
+      ],
+      "confidence": 0.92,
+      "provenance": "EXTRACTED",
+      "role_provenance": "HEURISTIC"
+    }
+  ],
+  "relationships": [
+    {
+      "source": "e5",
+      "target": "e4",
+      "relation": "describes",
+      "evidence": "caption \"Figure 4.2 — Overview of photosynthesis\" sits below the figure region on page 1",
+      "provenance": "EXTRACTED",
+      "confidence": 0.9
+    },
+    {
+      "source": "e6",
+      "target": "e5",
+      "relation": "references",
+      "evidence": "text cites \"Figure 4.2\"",
+      "provenance": "EXTRACTED",
+      "confidence": 0.95
+    },
+    {
+      "source": "e2",
+      "target": "e3",
+      "relation": "defines_scope",
+      "evidence": "\"Biology · Chapter 4 · Section 4.2\" is the section heading directly above",
+      "provenance": "HEURISTIC",
+      "confidence": 0.8
+    }
+  ],
+  "visual": {
+    "pages": [
+      {
+        "page": 1,
+        "blocks": [
+          {
+            "id": "b1-0",
+            "text": "Photosynthesis",
+            "bbox": [
+              100,
+              80,
+              700,
+              130
+            ],
+            "reading_order": 0,
+            "confidence": 0.92,
+            "engine": "ppocr"
+          },
+          {
+            "id": "b1-1",
+            "text": "Biology · Chapter 4 · Section 4.2",
+            "bbox": [
+              100,
+              140,
+              640,
+              168
+            ],
+            "reading_order": 1,
+            "confidence": 0.92,
+            "engine": "ppocr"
+          },
+          {
+            "id": "b1-2",
+            "text": "Plants use light energy to convert carbon dioxide and water",
+            "bbox": [
+              100,
+              200,
+              900,
+              230
+            ],
+            "reading_order": 2,
+            "confidence": 0.92,
+            "engine": "ppocr"
+          },
+          {
+            "id": "b1-3",
+            "text": "into glucose and oxygen. This process is called photosynthesis",
+            "bbox": [
+              100,
+              240,
+              920,
+              270
+            ],
+            "reading_order": 3,
+            "confidence": 0.92,
+            "engine": "ppocr"
+          },
+          {
+            "id": "b1-4",
+            "text": "and it happens inside the chloroplasts of green plant cells.",
+            "bbox": [
+              100,
+              280,
+              880,
+              310
+            ],
+            "reading_order": 4,
+            "confidence": 0.92,
+            "engine": "ppocr"
+          },
+          {
+            "id": "b1-5",
+            "text": "Figure 4.2 — Overview of photosynthesis",
+            "bbox": [
+              100,
+              530,
+              620,
+              558
+            ],
+            "reading_order": 5,
+            "confidence": 0.92,
+            "engine": "ppocr"
+          },
+          {
+            "id": "b1-6",
+            "text": "As shown in Figure 4.2, sunlight is captured by chlorophyll and",
+            "bbox": [
+              100,
+              590,
+              900,
+              620
+            ],
+            "reading_order": 6,
+            "confidence": 0.92,
+            "engine": "ppocr"
+          },
+          {
+            "id": "b1-7",
+            "text": "the light-dependent reactions produce ATP and NADPH for the Calvin",
+            "bbox": [
+              100,
+              630,
+              910,
+              660
+            ],
+            "reading_order": 7,
+            "confidence": 0.92,
+            "engine": "ppocr"
+          }
+        ]
+      },
+      {
+        "page": 2,
+        "blocks": [
+          {
+            "id": "b2-0",
+            "text": "cycle to build sugar molecules from carbon dioxide.",
+            "bbox": [
+              100,
+              80,
+              760,
+              110
+            ],
+            "reading_order": 0,
+            "confidence": 0.92,
+            "engine": "ppocr"
+          }
+        ]
+      }
+    ]
+  }
+}

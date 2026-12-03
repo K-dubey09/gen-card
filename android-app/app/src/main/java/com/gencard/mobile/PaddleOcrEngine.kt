@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
 import android.util.Log
+import com.gencard.mobile.OcrBlock
 import java.io.File
 import java.nio.FloatBuffer
 import java.util.concurrent.locks.ReentrantLock
@@ -90,13 +91,23 @@ object PaddleOcrEngine {
     /** Whole page → text in reading order. Loads the engine on demand. */
     fun recognize(ctx: Context, bitmap: Bitmap, onBox: (Int, Int) -> Unit = { _, _ -> }): String {
         ensure(ctx)
-        lock.withLock { return recognizeLocked(bitmap, onBox) }
+        lock.withLock { return joinBlocksAsText(recognizeBlocksLocked(bitmap, onBox)) }
     }
 
-    private fun recognizeLocked(bitmap: Bitmap, onBox: (Int, Int) -> Unit): String {
+    /**
+     * Whole page → structured blocks (text + bbox + detection confidence).
+     * This is the layout-aware entry point used by the Document Knowledge
+     * Representation pipeline — the plain-text path is a join over these.
+     */
+    fun recognizeBlocks(ctx: Context, bitmap: Bitmap, onBox: (Int, Int) -> Unit = { _, _ -> }): List<OcrBlock> {
+        ensure(ctx)
+        lock.withLock { return recognizeBlocksLocked(bitmap, onBox) }
+    }
+
+    private fun recognizeBlocksLocked(bitmap: Bitmap, onBox: (Int, Int) -> Unit): List<OcrBlock> {
         val e = env ?: throw IllegalStateException("PP-OCRv4 not loaded")
         val boxes = detect(e, bitmap)
-        if (boxes.isEmpty()) return ""
+        if (boxes.isEmpty()) return emptyList()
 
         // Reading order: group into rows by vertical overlap, sort each row left→right.
         val sorted = boxes.sortedBy { it.cy }
@@ -111,8 +122,7 @@ object PaddleOcrEngine {
         }
         val ordered = rows.flatMap { it.sortedBy { x -> x.xmin } }
 
-        val sb = StringBuilder()
-        var prevRowTop = -1f
+        val out = mutableListOf<OcrBlock>()
         ordered.forEachIndexed { i, box ->
             onBox(i + 1, ordered.size)
             val crop = cropRect(bitmap, box) ?: return@forEachIndexed
@@ -120,24 +130,28 @@ object PaddleOcrEngine {
                 val oriented = correctAngle(e, crop)
                 val line = recognizeLine(e, oriented)
                 if (line.isNotBlank()) {
-                    if (sb.isNotEmpty()) {
-                        // new visual row → newline
-                        if (abs(box.ymin - prevRowTop) > box.height * 0.9f && prevRowTop >= 0) sb.append('\n')
-                        else if (sb.last() != '\n') sb.append(' ')
-                    }
-                    sb.append(line)
-                    prevRowTop = box.ymin
+                    out.add(
+                        OcrBlock(
+                            page = 0, text = line,
+                            xmin = box.xmin, ymin = box.ymin,
+                            xmax = box.xmax, ymax = box.ymax,
+                            confidence = box.score, engine = "ppocr"
+                        )
+                    )
                 }
             } finally {
                 crop.recycle()
             }
         }
-        return sb.toString().trim()
+        return out
     }
 
     // ── detection (DBNet) ──────────────────────────────────────────────────
 
-    private data class Box(val xmin: Float, val ymin: Float, val xmax: Float, val ymax: Float) {
+    private data class Box(
+        val xmin: Float, val ymin: Float, val xmax: Float, val ymax: Float,
+        val score: Float
+    ) {
         val width get() = xmax - xmin
         val height get() = ymax - ymin
         val cy get() = (ymin + ymax) / 2f
@@ -226,7 +240,8 @@ object PaddleOcrEngine {
             boxes.add(
                 Box(
                     (minX - pad) * sx, (minY - pad) * sy,
-                    (maxX + 1 + pad) * sx, (maxY + 1 + pad) * sy
+                    (maxX + 1 + pad) * sx, (maxY + 1 + pad) * sy,
+                    avg
                 )
             )
         }

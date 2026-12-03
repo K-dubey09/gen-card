@@ -1,5 +1,7 @@
 package com.gencard.mobile.graphrag
 
+import com.gencard.mobile.dkr.Dkr
+
 /**
  * Page-aware text chunking for the GraphRAG index.
  *
@@ -8,6 +10,13 @@ package com.gencard.mobile.graphrag
  * boundaries, with a small character overlap so entities never get cut in
  * half. "----- Page N -----" markers injected by the Read tab are preserved as
  * chunk metadata so citations can name the page.
+ *
+ * [chunkDkr] is the Document Knowledge Representation path: chunks are built
+ * from RECONSTRUCTED ELEMENTS (paragraphs, lists, tables, equations) instead
+ * of raw text, and each chunk carries its section heading chain as context
+ * — retrieval therefore matches on meaning ("Photosynthesis > Light
+ * reactions"), not just surface strings. Evidence (page, element ids) is
+ * preserved for citations.
  */
 object Chunker {
 
@@ -47,6 +56,50 @@ object Chunker {
             if (buf.isNotBlank()) chunks.add(Chunk(pageNo, ord, buf.toString().trim()))
         }
         return chunks
+    }
+
+    /**
+     * DKR path: one chunk = one reconstructed element (packed to TARGET), with
+     * the section heading chain prefixed so embedding + retrieval see the
+     * element's context. Headings/captions are not chunked alone; captions
+     * ride with the figure text via the relations that reference them.
+     */
+    fun chunkDkr(dkr: Dkr, maxChunks: Int): List<Chunk> {
+        val chunkables = dkr.elements.filter {
+            it.type in listOf("paragraph", "list", "table", "equation", "footnote") &&
+                it.content.isNotBlank()
+        }
+        val chunks = mutableListOf<Chunk>()
+        var buf = StringBuilder()
+        var bufPage = -1
+        fun flush() {
+            if (buf.isNotBlank()) {
+                chunks.add(Chunk(bufPage, chunks.size, buf.toString().trim()))
+                buf = StringBuilder()
+            }
+        }
+        for (e in chunkables) {
+            val prefix = if (e.sectionPath.isNotEmpty()) {
+                "[Section: ${e.sectionPath.joinToString(" > ")}] "
+            } else ""
+            val body = prefix + e.content
+            if (buf.isNotEmpty() && buf.length + body.length + 1 > TARGET) flush()
+            if (buf.isEmpty()) bufPage = e.page
+            if (body.length > TARGET) {
+                for (piece in splitSentences(body, TARGET)) {
+                    if (buf.isNotEmpty() && buf.length + piece.length + 1 > TARGET) {
+                        flush(); bufPage = e.page
+                    }
+                    if (buf.isNotEmpty()) buf.append('\n')
+                    buf.append(piece)
+                }
+            } else {
+                if (buf.isNotEmpty()) buf.append('\n')
+                buf.append(body)
+            }
+        }
+        flush()
+        return chunks.take(maxChunks)
     }
 
     private fun splitPages(text: String): List<Pair<Int, String>> {
