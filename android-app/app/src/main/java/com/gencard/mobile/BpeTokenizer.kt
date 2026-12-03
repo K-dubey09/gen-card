@@ -25,8 +25,9 @@ class BpeTokenizer private constructor(
 
     /** token string → sequence of byte-level symbols it expands to (pre-merge bytes). */
     private val byteEncoder: Map<Int, String> = byteEncoderMap()
-    private val byteDecoder: Map<String, Byte> = buildMap {
-        for ((b, u) in byteEncoder) put(u, b.toByte())
+    /** unicode symbol → original byte (inverse of byteEncoder). */
+    private val charToByte: Map<Char, Byte> = buildMap {
+        for ((b, u) in byteEncoder) put(u[0], b.toByte())
     }
 
     /** Decode ids → text. Special tokens (<s>, </s>, <pad>, <mask>) are dropped. */
@@ -38,7 +39,7 @@ class BpeTokenizer private constructor(
             val tok = idToToken[id]
             if (tok.startsWith("<") && tok.endsWith(">")) continue // <s> </s> <pad> <unk> <mask>
             for (ch in tok) {
-                val b = byteDecoder[ch]
+                val b = charToByte[ch]
                 if (b == null) {
                     // literal char that was not byte-encoded
                     if (pending.isNotEmpty()) { appendBytes(sb, pending); pending = mutableListOf() }
