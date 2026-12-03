@@ -44,10 +44,10 @@ object ModelCatalog {
     }
 
     private const val HF = "https://huggingface.co"
-    private const val RAPID = "$HF/SWHL/RapidOCR/resolve/main"
-    private const val TROCR = "$HF/Xenova/trocr-base-handwritten/resolve/main"
-    private const val MINILM = "$HF/Xenova/all-MiniLM-L6-v2/resolve/main"
-    private const val LITERT = "$HF/litert-community/Qwen2.5-1.5B-Instruct/resolve/main"
+    private const val RAPID_BASE = "$HF/SWHL/RapidOCR/resolve/main"
+    private const val TROCR_BASE = "$HF/Xenova/trocr-base-handwritten/resolve/main"
+    private const val MINILM_BASE = "$HF/Xenova/all-MiniLM-L6-v2/resolve/main"
+    private const val LITERT_BASE = "$HF/litert-community/Qwen2.5-1.5B-Instruct/resolve/main"
 
     /** PP-OCRv4 mobile det + rec + angle cls + character dictionary ≈ 16.2 MB. */
     val PPOCR = Bundle(
@@ -58,9 +58,9 @@ object ModelCatalog {
         note = "Best size/accuracy ratio for printed pages (PaddleOCR v4 mobile, ONNX). " +
             "Works for English + CJK + Latin. Replaces Tesseract for scanned pages.",
         files = listOf(
-            BundleFile("det.onnx", "$RAPID/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx", 4_745_517L),
-            BundleFile("rec.onnx", "$RAPID/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx", 10_857_958L),
-            BundleFile("cls.onnx", "$RAPID/PP-OCRv3/ch_ppocr_mobile_v2.0_cls_train.onnx", 581_639L),
+            BundleFile("det.onnx", "$RAPID_BASE/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx", 4_745_517L),
+            BundleFile("rec.onnx", "$RAPID_BASE/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx", 10_857_958L),
+            BundleFile("cls.onnx", "$RAPID_BASE/PP-OCRv3/ch_ppocr_mobile_v2.0_cls_train.onnx", 581_639L),
             BundleFile(
                 "dict.txt",
                 "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt",
@@ -78,10 +78,10 @@ object ModelCatalog {
         note = "The only proven ONNX handwriting model (Microsoft TrOCR, int8-quantized " +
             "transformers.js build). Large — download only if you read handwritten notes.",
         files = listOf(
-            BundleFile("encoder.onnx", "$TROCR/onnx/encoder_model_quantized.onnx", 88_082_928L),
-            BundleFile("decoder.onnx", "$TROCR/onnx/decoder_model_merged_quantized.onnx", 249_597_124L),
-            BundleFile("tokenizer.json", "$TROCR/tokenizer.json", 2_108_614L),
-            BundleFile("config.json", "$TROCR/config.json", 4_536L)
+            BundleFile("encoder.onnx", "$TROCR_BASE/onnx/encoder_model_quantized.onnx", 88_082_928L),
+            BundleFile("decoder.onnx", "$TROCR_BASE/onnx/decoder_model_merged_quantized.onnx", 249_597_124L),
+            BundleFile("tokenizer.json", "$TROCR_BASE/tokenizer.json", 2_108_614L),
+            BundleFile("config.json", "$TROCR_BASE/config.json", 4_536L)
         )
     )
 
@@ -94,8 +94,8 @@ object ModelCatalog {
         note = "Tiny sentence-embedding model (384-dim). Required to build/query a " +
             "GraphRAG index of a document.",
         files = listOf(
-            BundleFile("model.onnx", "$MINILM/onnx/model_quantized.onnx", 22_973_770L),
-            BundleFile("tokenizer.json", "$MINILM/tokenizer.json", 711_661L)
+            BundleFile("model.onnx", "$MINILM_BASE/onnx/model_quantized.onnx", 22_973_770L),
+            BundleFile("tokenizer.json", "$MINILM_BASE/tokenizer.json", 711_661L)
         )
     )
 
@@ -110,7 +110,7 @@ object ModelCatalog {
         files = listOf(
             BundleFile(
                 "qwen2.5-1.5b-instruct-q8.task",
-                "$LITERT/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
+                "$LITERT_BASE/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
                 1_597_913_616L
             )
         )

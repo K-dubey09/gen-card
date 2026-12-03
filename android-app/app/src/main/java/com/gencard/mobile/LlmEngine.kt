@@ -16,8 +16,9 @@ import kotlin.concurrent.withLock
  * card generation) at phone speeds (≈ 3-8 tok/s CPU, ≈ 10-20 tok/s GPU) while
  * fitting in ~2 GB RAM together with OCR/embedding sessions.
  *
- * Lifecycle: filesDir/llm/*.task → loaded into RAM by [ensure] → released by
- * [release] (also from App.onTrimMemory). Native memory, not the Java heap.
+ * Lifecycle: the .task file under filesDir/llm/ is loaded into RAM by [ensure]
+ * and released by [release] (also from App.onTrimMemory). Native memory, not
+ * the Java heap.
  */
 object LlmEngine {
 

@@ -5,6 +5,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.util.Log
+import com.gencard.mobile.ModelCatalog
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer

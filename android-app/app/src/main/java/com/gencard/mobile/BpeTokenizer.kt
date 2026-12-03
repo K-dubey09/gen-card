@@ -36,13 +36,15 @@ class BpeTokenizer private constructor(
             val tok = idToToken[id]
             if (tok.startsWith("<") && tok.endsWith(">")) continue // <s> </s> <pad> <unk> <mask>
             for (ch in tok) {
-                val b = byteDecoder[ch] ?: run {
+                val b = byteDecoder[ch]
+                if (b == null) {
+                    // literal char that was not byte-encoded
                     if (pending.isNotEmpty()) { appendBytes(sb, pending); pending = mutableListOf() }
-                    sb.append(ch) // literal char that was not byte-encoded (Ã© fallback)
-                    continue
+                    sb.append(ch)
+                } else {
+                    pending.add(b)
+                    if (pending.size >= 4) { appendBytes(sb, pending); pending = mutableListOf() }
                 }
-                pending.add(b)
-                if (pending.size >= 4) { appendBytes(sb, pending); pending = mutableListOf() }
             }
         }
         if (pending.isNotEmpty()) appendBytes(sb, pending)

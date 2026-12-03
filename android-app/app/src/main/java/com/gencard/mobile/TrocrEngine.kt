@@ -228,7 +228,9 @@ object TrocrEngine {
         decInputs: Set<String>
     ): Pair<Map<String, OnnxTensor>, Map<String, OnnxTensor>> {
         val e = env ?: throw IllegalStateException("TrOCR not loaded")
-        val outputs = out.keySet().map { it.toString() }.filterNot { it.equals("logits", true) }.sorted()
+        val outNames = mutableListOf<String>()
+        for (entry in out) outNames.add(entry.key)
+        val outputs = outNames.filterNot { it.equals("logits", true) }.sorted()
         val selfOut = outputs.filter { ".decoder." in it }
         val crossOut = outputs.filter { ".encoder." in it }
         val selfIn = decInputs.filter { it.startsWith("past_key_values.") && ".decoder." in it }.sorted()

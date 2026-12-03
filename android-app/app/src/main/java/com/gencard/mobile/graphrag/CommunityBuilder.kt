@@ -52,8 +52,8 @@ object CommunityBuilder {
                 var bestW = 0
                 for ((n, w) in nbrs) {
                     val l = labels[n] ?: continue
-                    val total = votes.merge(l, w, Int::plus)
-                    if (total > bestW) bestW = total
+                    votes[l] = (votes[l] ?: 0) + w
+                    if (votes[l]!! > bestW) bestW = votes[l]!!
                 }
                 if (votes.isEmpty()) continue
                 val current = labels[node]!!
@@ -86,7 +86,7 @@ object CommunityBuilder {
                     members.any { it.name.equals(r.tailName, true) }
             }
             .take(10)
-            .joinToString("\n") { "- ${it.headName} --${it.relation}--> ${it.tailName}: ${it.desc}" }
+            .joinToString("\n") { "- ${it.headName} --${it.rel}--> ${it.tailName}: ${it.desc}" }
         val user = "Facts extracted from one document:\n" +
             "Entities: $names\n" +
             (if (relLines.isNotBlank()) "Relations:\n$relLines\n" else "") +

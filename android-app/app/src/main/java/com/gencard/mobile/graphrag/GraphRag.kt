@@ -47,8 +47,8 @@ object GraphRag {
         ctx: Context,
         docName: String,
         fullText: String,
-        onProgress: (stage: String, done: Int, total: Int) -> Unit,
-        maxChunks: Int = 48
+        maxChunks: Int = 48,
+        onProgress: (stage: String, done: Int, total: Int) -> Unit
     ): Long {
         val store = GraphStore(ctx)
         val hash = GraphStore.stableHash(fullText)
@@ -226,7 +226,7 @@ object GraphRag {
         if (relations.isNotEmpty()) {
             add("RELATIONSHIPS") {
                 relations.take(8).joinToString("\n") { r ->
-                    "- ${r.headName} --${r.relation}--> ${r.tailName}"
+                    "- ${r.headName} --${r.rel}--> ${r.tailName}"
                         .let { if (r.desc.isNotBlank()) "$it — ${r.desc}" else it }
                 }
             }

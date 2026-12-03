@@ -151,7 +151,7 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) :
     }
 
     /** HTTP GET (with Range resume) streaming to [part]; reports bytes written this call. */
-    private fun fetchToFile(url: String, part: File, resumeFrom: Long, onBytes: (Long) -> Unit) {
+    private suspend fun fetchToFile(url: String, part: File, resumeFrom: Long, onBytes: suspend (Long) -> Unit) {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 15_000
