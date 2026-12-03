@@ -24,9 +24,10 @@ class BpeTokenizer private constructor(
 ) {
 
     /** token string → sequence of byte-level symbols it expands to (pre-merge bytes). */
-    private val byteEncoder = byteEncoderMap()
-    private val byteDecoder: Map<String, Byte> =
-        byteEncoder.entries.associate { (b, u) -> u to b.toByte() }
+    private val byteEncoder: Map<Int, String> = byteEncoderMap()
+    private val byteDecoder: Map<String, Byte> = buildMap {
+        for ((b, u) in byteEncoder) put(u, b.toByte())
+    }
 
     /** Decode ids → text. Special tokens (<s>, </s>, <pad>, <mask>) are dropped. */
     fun decode(ids: IntArray): String {
@@ -156,7 +157,9 @@ class BpeTokenizer private constructor(
                 if (b in bs) continue
                 bs.add(b); cs.add((256 + n).toChar()); n++
             }
-            return bs.indices.associate { i -> bs[i] to cs[i].toString() }
+            val m = HashMap<Int, String>(bs.size)
+            for (i in bs.indices) m[bs[i]] = cs[i].toString()
+            return m
         }
     }
 }

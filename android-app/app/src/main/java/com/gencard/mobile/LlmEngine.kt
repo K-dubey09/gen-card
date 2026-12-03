@@ -101,8 +101,8 @@ object LlmEngine {
                     "<|im_start|>user\n$user<|im_end|>\n" +
                     "<|im_start|>assistant\n"
             )
-            val future = session.generateResponse()
-            return future.get()
+            // generateResponse() is synchronous in tasks-genai 0.10.x sessions.
+            return session.generateResponse()
         } finally {
             try { session.close() } catch (_: Throwable) {}
         }
