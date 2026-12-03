@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -22,10 +23,10 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.gencard.mobile.work.CardsJobWorker
 import com.gencard.mobile.work.CreateJobWorker
 import com.gencard.mobile.work.ModelDownloadWorker
 import com.gencard.mobile.work.ReadJobWorker
@@ -39,6 +40,7 @@ class MainActivity : AppCompatActivity() {
     // ── views ─────────────────────────────────────────────────────────────
     private lateinit var tabCreate: ScrollView
     private lateinit var tabRead: ScrollView
+    private lateinit var tabCards: ScrollView
     private lateinit var tabModels: ScrollView
     private lateinit var tabHistory: ScrollView
     private lateinit var rbHtml: RadioButton
@@ -52,9 +54,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvPickedRead: TextView
     private lateinit var cbTextLayer: CheckBox
     private lateinit var cbOcr: CheckBox
+    private lateinit var spEngine: Spinner
+    private lateinit var rowLang: LinearLayout
     private lateinit var spLang: Spinner
     private lateinit var tvReadStatus: TextView
     private lateinit var tvReadResult: TextView
+    private lateinit var tvPickedCards: TextView
+    private lateinit var etTopic: EditText
+    private lateinit var spCount: Spinner
+    private lateinit var tvCardsStatus: TextView
+    private lateinit var llBundles: LinearLayout
     private lateinit var llModels: LinearLayout
     private lateinit var llHistory: LinearLayout
 
@@ -62,6 +71,8 @@ class MainActivity : AppCompatActivity() {
     private var pickedCreate: Uri? = null
     private var pickedRead: Uri? = null
     private var pickedReadKind: String = "pdf"
+    private var pickedCards: Uri? = null
+    private var pickedCardsKind: String = "pdf"
     private val remoteSizes = mutableMapOf<String, Long>() // code → bytes
 
     private val notifPerm =
@@ -92,6 +103,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val pickCards =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                takePersistable(uri)
+                pickedCards = uri
+                val name = Query.nameOf(this, uri) ?: uri.lastPathSegment ?: "file"
+                pickedCardsKind = when {
+                    name.lowercase().endsWith(".pdf") -> "pdf"
+                    name.lowercase().endsWith(".txt") || name.lowercase().endsWith(".md") -> "txt"
+                    else -> "image"
+                }
+                tvPickedCards.text = "Picked: $name ($pickedCardsKind)"
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -100,6 +126,7 @@ class MainActivity : AppCompatActivity() {
         wireTabs()
         wireCreateTab()
         wireReadTab()
+        wireCardsTab()
 
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -128,6 +155,7 @@ class MainActivity : AppCompatActivity() {
     private fun bindViews() {
         tabCreate = findViewById(R.id.tab_create)
         tabRead = findViewById(R.id.tab_read)
+        tabCards = findViewById(R.id.tab_cards)
         tabModels = findViewById(R.id.tab_models)
         tabHistory = findViewById(R.id.tab_history)
         rbHtml = findViewById(R.id.rb_html)
@@ -141,9 +169,16 @@ class MainActivity : AppCompatActivity() {
         tvPickedRead = findViewById(R.id.tv_picked_read)
         cbTextLayer = findViewById(R.id.cb_text_layer)
         cbOcr = findViewById(R.id.cb_ocr)
+        spEngine = findViewById(R.id.sp_engine)
+        rowLang = findViewById(R.id.row_lang)
         spLang = findViewById(R.id.sp_lang)
         tvReadStatus = findViewById(R.id.tv_read_status)
         tvReadResult = findViewById(R.id.tv_read_result)
+        tvPickedCards = findViewById(R.id.tv_picked_cards)
+        etTopic = findViewById(R.id.et_topic)
+        spCount = findViewById(R.id.sp_count)
+        tvCardsStatus = findViewById(R.id.tv_cards_status)
+        llBundles = findViewById(R.id.ll_bundles)
         llModels = findViewById(R.id.ll_models)
         llHistory = findViewById(R.id.ll_history)
 
@@ -152,6 +187,18 @@ class MainActivity : AppCompatActivity() {
             arrayOf("1080 px", "1240 px", "720 px")
         )
         spWidth.setSelection(0)
+
+        spEngine.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            OcrEngine.Engine.entries.map { it.label }.toTypedArray()
+        )
+        spEngine.setSelection(0)
+
+        spCount.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            arrayOf("4 cards", "6 cards", "8 cards", "12 cards")
+        )
+        spCount.setSelection(1)
     }
 
     private fun wireTabs() {
@@ -166,11 +213,14 @@ class MainActivity : AppCompatActivity() {
             val target = when (item.itemId) {
                 R.id.nav_create -> tabCreate
                 R.id.nav_read -> tabRead
+                R.id.nav_cards -> tabCards
                 R.id.nav_models -> tabModels
                 R.id.nav_history -> tabHistory
                 else -> tabCreate
             }
-            mapOf(tabCreate, tabRead, tabModels, tabHistory).forEach { it.visibility = View.GONE }
+            listOf(tabCreate, tabRead, tabCards, tabModels, tabHistory).forEach {
+                it.visibility = View.GONE
+            }
             target.visibility = View.VISIBLE
             when (item.itemId) {
                 R.id.nav_models -> refreshModels()
@@ -226,6 +276,13 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btn_pick_read).setOnClickListener {
             pickRead.launch(arrayOf("application/pdf", "image/*"))
         }
+        spEngine.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                val engine = OcrEngine.Engine.entries[pos]
+                rowLang.visibility = if (engine == OcrEngine.Engine.TESS) View.VISIBLE else View.GONE
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
         findViewById<Button>(R.id.btn_read).setOnClickListener {
             val uri = pickedRead
             if (uri == null) {
@@ -233,23 +290,64 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             val wantOcr = cbOcr.isChecked
-            val codes = ModelStore.downloadedCodes(this)
-            val langTag: String = if (wantOcr) {
-                val sel = spLang.selectedItem as? String ?: ""
-                val code = sel.substringBefore(" —").trim()
+            val engine = OcrEngine.Engine.entries[spEngine.selectedItemPosition.coerceAtMost(
+                OcrEngine.Engine.entries.size - 1
+            )]
+            if (wantOcr && engine == OcrEngine.Engine.TESS) {
+                val codes = ModelStore.downloadedCodes(this)
                 if (codes.isEmpty()) {
-                    toast("No OCR model on this device yet — download one in the Models tab")
+                    toast("No Tesseract pack on this device — download one in the Models tab")
                     return@setOnClickListener
                 }
-                if (code in codes) code else codes.first()
-            } else ""
-            ReadJobWorker.enqueue(
-                this, uri, pickedReadKind,
-                useText = cbTextLayer.isChecked,
-                useOcr = wantOcr,
-                lang = langTag
-            )
+                val sel = spLang.selectedItem as? String ?: ""
+                val code = sel.substringBefore(" —").trim()
+                ReadJobWorker.enqueue(
+                    this, uri, pickedReadKind,
+                    useText = cbTextLayer.isChecked,
+                    useOcr = wantOcr,
+                    lang = if (code in codes) code else codes.first(),
+                    engine = engine
+                )
+            } else {
+                ReadJobWorker.enqueue(
+                    this, uri, pickedReadKind,
+                    useText = cbTextLayer.isChecked,
+                    useOcr = wantOcr,
+                    lang = "eng",
+                    engine = engine
+                )
+            }
             toast("Job queued — runs in background even if you close the app")
+        }
+    }
+
+    private fun wireCardsTab() {
+        findViewById<Button>(R.id.btn_pick_cards).setOnClickListener {
+            pickCards.launch(arrayOf("application/pdf", "text/plain", "image/*"))
+        }
+        findViewById<Button>(R.id.btn_cards).setOnClickListener {
+            val uri = pickedCards
+            if (uri == null) {
+                toast("Pick a PDF / TXT / image first")
+                return@setOnClickListener
+            }
+            // Model prerequisites: embedder + SLM (GraphRAG needs both).
+            val missing = listOf(ModelCatalog.EMBEDDER, ModelCatalog.LLM)
+                .filter { !ModelCatalog.isComplete(this, it) }
+                .map { it.label }
+            if (missing.isNotEmpty()) {
+                toast("Download first (Models tab): ${missing.joinToString()}")
+                return@setOnClickListener
+            }
+            val count = when (spCount.selectedItemPosition) {
+                0 -> 4; 2 -> 8; 3 -> 12; else -> 6
+            }
+            CardsJobWorker.enqueue(
+                this, uri,
+                topic = etTopic.text.toString().trim(),
+                count = count
+            )
+            toast("Queued — chunking → embedding → graph → cards, all on-device")
         }
     }
 
@@ -284,6 +382,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        wm.getWorkInfosForUniqueWorkLiveData(CardsJobWorker.UNIQUE_NAME).observe(this) { list ->
+            val wi = list?.firstOrNull() ?: return@observe
+            val msg = wi.progress.getString("msg")
+            tvCardsStatus.text = when (wi.state) {
+                WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING -> "Working… ${msg ?: ""}"
+                WorkInfo.State.SUCCEEDED -> "Done — cards saved (History tab / Downloads)"
+                WorkInfo.State.FAILED -> "Failed — ${msg ?: "see notification"}"
+                else -> ""
+            }
+            if (wi.state.isFinished) refreshHistory()
+        }
+
         wm.getWorkInfosByTagLiveData(ModelDownloadWorker.TAG_ALL).observe(this) { list ->
             val finished = list?.any { it.state.isFinished } ?: false
             if (finished) {
@@ -296,23 +406,34 @@ class MainActivity : AppCompatActivity() {
     // ── Models tab ────────────────────────────────────────────────────────
 
     private fun refreshModels() {
+        llBundles.removeAllViews()
         llModels.removeAllViews()
         lifecycleScope.launch(Dispatchers.IO) {
             val codes = ModelStore.downloadedCodes(this@MainActivity)
-            // WorkInfo does not expose input data — check per-language tags instead.
+            // WorkInfo does not expose input data — check per-code tags instead.
             val wm = WorkManager.getInstance(this@MainActivity)
-            val running = ModelStore.LANGS.map { it.code }.filter { code ->
-                try {
-                    wm.getWorkInfosByTag("model-dl-$code").get()
-                        .any { !it.state.isFinished }
-                } catch (_: Exception) {
-                    false
+            fun isDownloading(code: String): Boolean = try {
+                wm.getWorkInfosByTag("model-dl-$code").get().any { !it.state.isFinished }
+            } catch (_: Exception) {
+                false
+            }
+
+            for (bundle in ModelCatalog.BUNDLES) {
+                val downloaded = ModelCatalog.isComplete(this@MainActivity, bundle)
+                val downloading = isDownloading(bundle.code)
+                var remote: Long? = remoteSizes[bundle.code]
+                if (!downloaded && remote == null && bundle.sizeKnown) {
+                    remote = bundle.totalBytes
+                    remoteSizes[bundle.code] = remote
                 }
-            }.toSet()
+                withContext(Dispatchers.Main) {
+                    addBundleRow(bundle, downloaded, downloading, remote)
+                }
+            }
 
             for (lang in ModelStore.LANGS) {
                 val downloaded = lang.code in codes
-                val downloading = lang.code in running
+                val downloading = isDownloading(lang.code)
                 var remote: Long? = remoteSizes[lang.code]
                 if (!downloaded && remote == null) {
                     remote = ModelStore.remoteSize(lang.url)
@@ -323,6 +444,66 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun addBundleRow(
+        bundle: ModelCatalog.Bundle,
+        downloaded: Boolean,
+        downloading: Boolean,
+        remote: Long?
+    ) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(10))
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        texts.addView(TextView(this).apply {
+            text = bundle.label
+            textSize = 15f
+            setTextColor(ContextCompat.getColor(context, R.color.ink))
+        })
+        val note = TextView(this).apply {
+            text = bundle.note
+            textSize = 11f
+            setPadding(0, dp(2), dp(8), 0)
+        }
+        texts.addView(note)
+        val stored = ModelCatalog.storedBytes(this@MainActivity, bundle)
+        texts.addView(TextView(this).apply {
+            text = when {
+                downloading -> "Downloading… (stored to local storage when done)"
+                downloaded -> "On device — ${ModelStore.sizeMb(stored)} in local storage"
+                remote != null -> "Not downloaded (~${ModelStore.sizeMb(remote)})"
+                else -> "Not downloaded — check internet"
+            }
+            textSize = 12f
+        })
+        row.addView(texts)
+
+        if (downloaded) {
+            row.addView(Button(this).apply {
+                text = "Delete"
+                setOnClickListener {
+                    bundle.files.forEach { ModelCatalog.fileFor(applicationContext, bundle, it).delete() }
+                    toast("Deleted — re-download any time")
+                    refreshModels()
+                }
+            })
+        } else if (!downloading) {
+            row.addView(Button(this).apply {
+                text = "Download"
+                setOnClickListener {
+                    ModelDownloadWorker.enqueue(applicationContext, bundle.code)
+                    toast("Download queued — continues in background (resumable)")
+                    refreshModels()
+                }
+            })
+        }
+        llBundles.addView(row)
     }
 
     private fun addModelRow(
@@ -343,7 +524,7 @@ class MainActivity : AppCompatActivity() {
         }
         texts.addView(TextView(this).apply {
             text = label
-            textSize = 15f
+            textSize = 14f
             setTextColor(ContextCompat.getColor(context, R.color.ink))
         })
         texts.addView(TextView(this).apply {
@@ -495,8 +676,6 @@ class MainActivity : AppCompatActivity() {
             // is still valid for the current session's job.
         }
     }
-
-    private fun mapOf(vararg views: View): List<View> = views.toList()
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 

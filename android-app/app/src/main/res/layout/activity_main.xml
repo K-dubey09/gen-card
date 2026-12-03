@@ -176,9 +176,9 @@
                     android:textColor="@color/ink" />
 
                 <TextView
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="Extracts the embedded text layer; pages without one are read with the local OCR model."
+                    android:text="Extracts the embedded text layer; pages without one are read with your chosen local OCR engine."
                     android:textSize="12sp"
                     android:paddingTop="2dp" />
 
@@ -211,6 +211,25 @@
                     android:text="Run OCR when no text layer (local model)" />
 
                 <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingTop="4dp"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="OCR engine: " />
+
+                    <Spinner
+                        android:id="@+id/sp_engine"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/row_lang"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal"
@@ -258,7 +277,92 @@
             </LinearLayout>
         </ScrollView>
 
-        <!-- ── Tab 3: MODELS ─────────────────────────────────────────── -->
+        <!-- ── Tab 3: CARDS (GraphRAG + SLM) ─────────────────────────── -->
+        <ScrollView
+            android:id="@+id/tab_cards"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Study cards (GraphRAG + SLM)"
+                    android:textSize="18sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/ink" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textSize="12sp"
+                    android:paddingTop="4dp"
+                    android:lineSpacingMultiplier="1.15"
+                    android:text="Turns a long PDF into a knowledge graph — chunks embedded with MiniLM, concepts/relations extracted by Qwen2.5-1.5B, clustered into communities — then writes GenCard cards from the retrieved context. 100% on-device; needs the MiniLM + Qwen models (Models tab)." />
+
+                <Button
+                    android:id="@+id/btn_pick_cards"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Pick PDF / TXT / image" />
+
+                <TextView
+                    android:id="@+id/tv_picked_cards"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textSize="12sp"
+                    android:text="No file selected" />
+
+                <EditText
+                    android:id="@+id/et_topic"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:background="#ffffff"
+                    android:padding="10dp"
+                    android:inputType="text"
+                    android:hint="Topic (optional) — e.g. “photosynthesis”" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingTop="6dp"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Cards: " />
+
+                    <Spinner
+                        android:id="@+id/sp_count"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btn_cards"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Generate cards (index + SLM, background)" />
+
+                <TextView
+                    android:id="@+id/tv_cards_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:textSize="12sp"
+                    android:paddingTop="6dp" />
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- ── Tab 4: MODELS ─────────────────────────────────────────── -->
         <ScrollView
             android:id="@+id/tab_models"
             android:layout_width="match_parent"
@@ -273,7 +377,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="OCR models"
+                    android:text="Models"
                     android:textSize="18sp"
                     android:textStyle="bold"
                     android:textColor="@color/ink" />
@@ -283,19 +387,42 @@
                     android:layout_height="wrap_content"
                     android:textSize="12sp"
                     android:paddingTop="4dp"
-                    android:text="Each language pack is downloaded ONCE into app-local storage (filesDir/tessdata) and is never erased by closing the app. It is loaded from local storage into RAM only while a recognition job actually runs, and unloaded again immediately afterwards (also automatically on memory pressure). Nothing is bundled in the APK and no model ever stays resident in RAM."
+                    android:text="Every model is downloaded ONCE into app-local storage and is never erased by closing the app. It is loaded from local storage into RAM only while a job actually runs, and unloaded again immediately afterwards (also automatically on memory pressure). Nothing is bundled in the APK and no model ever stays resident in RAM."
                     android:lineSpacingMultiplier="1.15" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="AI models (OCR engines · GraphRAG · SLM)"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:paddingTop="10dp" />
+
+                <LinearLayout
+                    android:id="@+id/ll_bundles"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingTop="4dp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Tesseract language packs (extra printed-text languages)"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:paddingTop="14dp" />
 
                 <LinearLayout
                     android:id="@+id/ll_models"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:paddingTop="8dp" />
+                    android:paddingTop="4dp" />
             </LinearLayout>
         </ScrollView>
 
-        <!-- ── Tab 4: HISTORY ────────────────────────────────────────── -->
+        <!-- ── Tab 5: HISTORY ────────────────────────────────────────── -->
         <ScrollView
             android:id="@+id/tab_history"
             android:layout_width="match_parent"

@@ -72,4 +72,10 @@ dependencies {
 
     // OCR engine + native Tesseract/Libleptonica binaries (JitPack).
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+
+    // PP-OCRv4 / TrOCR / MiniLM runtimes — on-device ONNX inference.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+
+    // Qwen2.5-1.5B-Instruct (.task) — MediaPipe LLM Inference runtime.
+    implementation("com.google.mediapipe:tasks-genai:0.10.24")
 }

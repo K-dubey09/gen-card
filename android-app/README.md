@@ -5,16 +5,39 @@ A fully **local** Android app for the GenCard project:
 * **Create** — HTML or a JSON card spec → **PNG image** and/or **PDF**, rendered
   entirely on-device (offscreen WebView for HTML, native Canvas for JSON).
 * **Read** — **PDF → text** (embedded text layer via PDFBox) and
-  **image/scanned-PDF → text** via an **OCR model** (Tesseract LSTM packs).
+  **image/scanned-PDF → text** via your choice of local OCR engines:
+  **PP-OCRv4** det+rec+cls (~16 MB, printed — recommended),
+  **TrOCR-base-handwritten int8** (~340 MB, handwriting — optional download),
+  or **Tesseract LSTM packs** (20 languages).
+* **Cards** — new: turns a long PDF into **study cards** with on-device
+  **GraphRAG** (MiniLM embeddings + a SQLite knowledge graph + community
+  summaries) written by the local **Qwen2.5-1.5B-Instruct** SLM. See
+  [`../docs/GRAPHRAG.md`](../docs/GRAPHRAG.md).
 * **Background** — every job runs as a WorkManager foreground-service job:
   it keeps running and saves results even if you close the app.
-* **History** — past jobs and their saved files (PNG / PDF / TXT) are listed;
-  tapping opens them with any viewer.
+* **History** — past jobs and their saved files (PNG / PDF / TXT / JSON) are
+  listed; tapping opens them with any viewer.
 
-Everything except the *one-time* model download is 100% offline — no cloud,
+Everything except the *one-time* model downloads is 100% offline — no cloud,
 no API keys, no telemetry.
 
 ---
+
+## AI model catalogue (Models tab — user chooses what to put on-device)
+
+| Bundle | Purpose | Size (verified bytes) | Required for |
+| --- | --- | --- | --- |
+| PP-OCRv4 det+rec+cls + charset | printed-text OCR (default engine) | ~16.2 MB | scanned-page reading, Cards from scans |
+| TrOCR-base-handwritten int8 | handwriting OCR (optional, never auto-downloaded) | ~340 MB | handwritten notes |
+| all-MiniLM-L6-v2 int8 | 384-d sentence embeddings (the GraphRAG "vector db" math) | ~23.7 MB | Cards (indexing) |
+| Qwen2.5-1.5B-Instruct q8 `.task` | the ~1.5B SLM: graph extraction, summaries, card writing | ~1.5 GB | Cards |
+| Tesseract language packs | extra printed languages | ~1-15 MB each | optional |
+
+All of them follow the same local-storage lifecycle described below — one-time
+download into app-local storage, loaded into RAM only while a job runs,
+unloaded immediately after (and on memory pressure). The multi-hundred-MB
+downloads are resumable (`Range` requests) and byte-size-verified before the
+atomic swap into place.
 
 ## Model storage: "local memory", not RAM (the requirement, spelled out)
 
@@ -51,9 +74,10 @@ usage afterwards).
 | Tab | Purpose |
 | --- | --- |
 | **Create** | Paste HTML/JSON or pick a `.html`/`.json` file → render PNG and/or PDF at 720/1080/1240 px width. |
-| **Read** | Pick a PDF or image → extract text. Pages with a digital text layer use it; the rest go through the local OCR model. Result shown live + saved as `.txt`. |
-| **Models** | Download/delete OCR language packs (English recommended first). Shows exact size stored on local storage. |
-| **History** | All background jobs with their output files; `Open PNG/PDF/TXT` buttons. |
+| **Read** | Pick a PDF or image → extract text. Pages with a digital text layer use it; the rest go through the OCR engine you picked: **PP-OCRv4** (printed), **TrOCR** (handwriting) or **Tesseract** (language packs). Result shown live + saved as `.txt`. |
+| **Cards** | Pick a PDF/TXT/image (+ optional topic, 4-12 cards) → GraphRAG index (chunk → embed → SLM entity/relation extraction → communities) → one SLM call per card over ≤1.9k chars of cited context → **cards `.json`** (GenCard-web compatible) + printable study sheet as PNG + PDF. |
+| **Models** | Download/delete every model bundle (AI models + Tesseract packs). Shows exact size stored on local storage. |
+| **History** | All background jobs with their output files; `Open PNG/PDF/TXT/JSON` buttons. |
 
 ## JSON card spec
 
@@ -106,22 +130,35 @@ A signed release APK: set your own keystore in `app/build.gradle.kts`
 ```
 android-app/                     ← fully self-contained (copy anywhere)
 ├── app/src/main/java/com/gencard/mobile/
-│   ├── App.kt                   ← PDFBox init, channels, RAM-pressure hook
-│   ├── MainActivity.kt          ← Create / Read / Models / History tabs
-│   ├── ModelStore.kt            ← local-storage model catalogue + integrity
-│   ├── OcrEngine.kt             ← local-storage ⇄ RAM load/unload lifecycle
+│   ├── App.kt                   ← PDFBox init, channels, RAM-pressure hook (all engines)
+│   ├── MainActivity.kt          ← Create / Read / Cards / Models / History tabs
+│   ├── ModelStore.kt            ← Tesseract pack catalogue + integrity
+│   ├── ModelCatalog.kt          ← verified URL/size manifest for AI bundles
+│   ├── OcrEngine.kt             ← engine facade (PP-OCRv4 / TrOCR / Tesseract)
+│   ├── PaddleOcrEngine.kt       ← PP-OCRv4: DBNet det → boxes → cls → CTC rec (no OpenCV)
+│   ├── TrocrEngine.kt           ← TrOCR: line seg → encoder → KV-cached decode
+│   ├── BpeTokenizer.kt          ← byte-level BPE for TrOCR
+│   ├── LlmEngine.kt             ← Qwen2.5-1.5B via MediaPipe LLM Inference
+│   ├── CardSanitizer.kt         ← web-compatible card JSON sanitizer (Kotlin port)
+│   ├── graphrag/                ← Chunker, WordPieceTokenizer, Embedder,
+│   │                              GraphStore (SQLite vector db + graph),
+│   │                              EntityExtractor, CommunityBuilder, GraphRag
 │   ├── PdfTools.kt              ← text-layer extraction + page rasteriser
 │   ├── HtmlRenderer.kt          ← offscreen WebView → bitmap
 │   ├── CardSpec.kt              ← JSON spec → canvas bitmap (web palettes)
 │   ├── PdfWriter.kt             ← bitmaps → PDF (A4 paginated / exact size)
 │   ├── Outputs.kt, HistoryStore.kt, Query.kt, Notifications.kt
 │   └── work/
-│       ├── ModelDownloadWorker.kt
+│       ├── ModelDownloadWorker.kt   (resumable multi-file bundles + tess packs)
 │       ├── CreateJobWorker.kt
-│       └── ReadJobWorker.kt
+│       ├── ReadJobWorker.kt         (OCR engine choice)
+│       └── CardsJobWorker.kt        (doc → GraphRAG index → cards)
 ├── samples/                     ← sample-card.html / sample-card.json
 └── (Gradle project files)
 ```
+
+The GraphRAG design (why not plain RAG, embeddings choice, vector-store math,
+memory budget) is documented in [`../docs/GRAPHRAG.md`](../docs/GRAPHRAG.md).
 
 ### Moving it to its own repository later
 
@@ -135,7 +172,10 @@ or a plain folder copy both work; nothing to rewrite.
 | Library | Purpose | Licence |
 | --- | --- | --- |
 | `cz.adaptech.tesseract4android:tesseract4android:4.9.0` (JitPack) | Tesseract 5 OCR + native libs | Apache-2.0 |
+| `com.microsoft.onnxruntime:onnxruntime-android:1.32.0` | PP-OCRv4 / TrOCR / MiniLM on-device inference | MIT |
+| `com.google.mediapipe:tasks-genai:0.10.24` | Qwen2.5-1.5B `.task` runtime (LLM Inference) | Apache-2.0 |
 | `com.tom-roush:pdfbox-android:2.0.27.0` | PDF text layer extraction | Apache-2.0 |
 | AndroidX (appcompat, material, work-runtime, core-ktx) | UI + background jobs | Apache-2.0 |
 | kotlinx-coroutines-android | async jobs | Apache-2.0 |
 | `tesseract-ocr/tessdata_fast` language packs | OCR models (downloaded to local storage) | Apache-2.0 |
+| PP-OCRv4 ONNX (SWHL/RapidOCR), TrOCR int8 ONNX (Xenova), MiniLM int8 ONNX (Xenova), Qwen2.5-1.5B `.task` (litert-community) | AI model bundles (downloaded to local storage) | Apache-2.0 |

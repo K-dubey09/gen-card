@@ -1,0 +1,143 @@
+package com.gencard.mobile
+
+import android.content.Context
+import java.io.File
+
+/**
+ * Catalogue of every downloadable model bundle, with VERIFIED source URLs and
+ * byte sizes (checked at build time — the downloader re-verifies at runtime).
+ *
+ * Lifecycle (identical to the Tesseract packs — the "local memory" rule):
+ *   download ONCE into app-local storage (filesDir/<dir>/) → loaded from local
+ *   storage into RAM only while a job runs → unloaded right after (and on any
+ *   memory-pressure signal). Closing the app never erases a model.
+ *
+ * All engines stay 100% on-device; the network is used only for these one-time
+ * downloads.
+ */
+object ModelCatalog {
+
+    enum class Kind {
+        /** Printed-text OCR — PP-OCRv4 det+rec+cls (ONNX, ~16 MB). */
+        OCR_PRINTED,
+        /** Handwriting OCR — TrOCR-base-handwritten int8 (ONNX, optional). */
+        OCR_HANDWRITING,
+        /** Sentence embedder for GraphRAG — all-MiniLM-L6-v2 int8 (ONNX). */
+        EMBEDDER,
+        /** Small language model — Qwen2.5-1.5B-Instruct q8 (LiteRT .task). */
+        LLM
+    }
+
+    data class BundleFile(val relPath: String, val url: String, val expectedBytes: Long)
+
+    data class Bundle(
+        val code: String,
+        val kind: Kind,
+        val label: String,
+        val dirName: String,
+        val note: String,
+        val files: List<BundleFile>
+    ) {
+        val totalBytes: Long get() = files.sumOf { it.expectedBytes }
+        /** True when every expected byte count is known (shown as ~size in UI). */
+        val sizeKnown: Boolean get() = files.all { it.expectedBytes > 0 }
+    }
+
+    private const val HF = "https://huggingface.co"
+    private const val RAPID = "$HF/SWHL/RapidOCR/resolve/main"
+    private const val TROCR = "$HF/Xenova/trocr-base-handwritten/resolve/main"
+    private const val MINILM = "$HF/Xenova/all-MiniLM-L6-v2/resolve/main"
+    private const val LITERT = "$HF/litert-community/Qwen2.5-1.5B-Instruct/resolve/main"
+
+    /** PP-OCRv4 mobile det + rec + angle cls + character dictionary ≈ 16.2 MB. */
+    val PPOCR = Bundle(
+        code = "ppocr-v4-printed",
+        kind = Kind.OCR_PRINTED,
+        label = "PP-OCRv4 — printed text (recommended)",
+        dirName = "ppocr",
+        note = "Best size/accuracy ratio for printed pages (PaddleOCR v4 mobile, ONNX). " +
+            "Works for English + CJK + Latin. Replaces Tesseract for scanned pages.",
+        files = listOf(
+            BundleFile("det.onnx", "$RAPID/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx", 4_745_517L),
+            BundleFile("rec.onnx", "$RAPID/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx", 10_857_958L),
+            BundleFile("cls.onnx", "$RAPID/PP-OCRv3/ch_ppocr_mobile_v2.0_cls_train.onnx", 581_639L),
+            BundleFile(
+                "dict.txt",
+                "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt",
+                26_250L
+            )
+        )
+    )
+
+    /** TrOCR-base-handwritten, int8-quantized ONNX encoder+decoder ≈ 340 MB. Optional download. */
+    val TROCR = Bundle(
+        code = "trocr-handwriting",
+        kind = Kind.OCR_HANDWRITING,
+        label = "TrOCR-base-handwritten int8 — handwriting",
+        dirName = "trocr",
+        note = "The only proven ONNX handwriting model (Microsoft TrOCR, int8-quantized " +
+            "transformers.js build). Large — download only if you read handwritten notes.",
+        files = listOf(
+            BundleFile("encoder.onnx", "$TROCR/onnx/encoder_model_quantized.onnx", 88_082_928L),
+            BundleFile("decoder.onnx", "$TROCR/onnx/decoder_model_merged_quantized.onnx", 249_597_124L),
+            BundleFile("tokenizer.json", "$TROCR/tokenizer.json", 2_108_614L),
+            BundleFile("config.json", "$TROCR/config.json", 4_536L)
+        )
+    )
+
+    /** all-MiniLM-L6-v2 int8 — 384-dim sentence embeddings for the GraphRAG index. */
+    val EMBEDDER = Bundle(
+        code = "minilm-embedder",
+        kind = Kind.EMBEDDER,
+        label = "MiniLM-L6 embedder int8 — GraphRAG",
+        dirName = "embedder",
+        note = "Tiny sentence-embedding model (384-dim). Required to build/query a " +
+            "GraphRAG index of a document.",
+        files = listOf(
+            BundleFile("model.onnx", "$MINILM/onnx/model_quantized.onnx", 22_973_770L),
+            BundleFile("tokenizer.json", "$MINILM/tokenizer.json", 711_661L)
+        )
+    )
+
+    /** Qwen2.5-1.5B-Instruct q8 .task — the ~1.5B SLM that drives GraphRAG + card generation. */
+    val LLM = Bundle(
+        code = "qwen2.5-1.5b-instruct-q8",
+        kind = Kind.LLM,
+        label = "Qwen2.5-1.5B-Instruct (SLM)",
+        dirName = "llm",
+        note = "The local small language model (~1.5B params, q8, LiteRT .task): extracts " +
+            "entities/relations for GraphRAG, writes community summaries and generates cards.",
+        files = listOf(
+            BundleFile(
+                "qwen2.5-1.5b-instruct-q8.task",
+                "$LITERT/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
+                1_597_913_616L
+            )
+        )
+    )
+
+    val BUNDLES: List<Bundle> = listOf(PPOCR, TROCR, EMBEDDER, LLM)
+
+    fun byCode(code: String): Bundle? = BUNDLES.firstOrNull { it.code == code }
+
+    fun dir(ctx: Context, bundle: Bundle): File = File(ctx.filesDir, bundle.dirName)
+
+    fun fileFor(ctx: Context, bundle: Bundle, f: BundleFile): File =
+        File(dir(ctx, bundle), f.relPath)
+
+    /** Complete = every file present with the expected size (± tolerance) when known. */
+    fun isComplete(ctx: Context, bundle: Bundle): Boolean =
+        bundle.files.all { f ->
+            val file = fileFor(ctx, bundle, f)
+            if (!file.exists()) return@all false
+            if (f.expectedBytes > 0) file.length() == f.expectedBytes else file.length() > 512_000L
+        }
+
+    fun storedBytes(ctx: Context, bundle: Bundle): Long =
+        bundle.files.sumOf { fileFor(ctx, bundle, it).takeIf { x -> x.exists() }?.length() ?: 0L }
+
+    fun sizeMb(bytes: Long): String {
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1) String.format("%.1f MB", mb) else "${bytes / 1024} KB"
+    }
+}

@@ -2,6 +2,7 @@ package com.gencard.mobile.work
 
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import androidx.work.CoroutineWorker
@@ -13,6 +14,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.gencard.mobile.HistoryStore
 import com.gencard.mobile.Images
+import com.gencard.mobile.ModelCatalog
 import com.gencard.mobile.ModelStore
 import com.gencard.mobile.Notifications
 import com.gencard.mobile.OcrEngine
@@ -27,9 +29,13 @@ import java.io.File
  * Read job: PDF / image → text, 100% on-device.
  *
  *  1. If the PDF has a digital text layer → use it (fast, exact).
- *  2. Pages/images without a text layer → rendered and read with the local
- *     OCR model, which is loaded from LOCAL STORAGE into RAM for the duration
- *     of the job and unloaded immediately after (OcrEngine.release).
+ *  2. Pages/images without a text layer → rendered and read with the OCR
+ *     engine THE USER PICKED:
+ *       • PP-OCRv4 det+rec (~16 MB, printed — recommended)
+ *       • TrOCR-base-handwritten int8 (~340 MB, optional download)
+ *       • Tesseract language packs (20 languages)
+ *     Each model is loaded from LOCAL STORAGE into RAM for the duration of
+ *     the job and unloaded immediately after (OcrEngine.release).
  */
 class ReadJobWorker(ctx: Context, params: WorkerParameters) :
     CoroutineWorker(ctx, params) {
@@ -53,6 +59,8 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
         val useText = inputData.getBoolean(KEY_TEXT_LAYER, true)
         val useOcr = inputData.getBoolean(KEY_OCR, true)
         val lang = inputData.getString(KEY_LANG) ?: "eng"
+        val engineId = inputData.getString(KEY_ENGINE) ?: OcrEngine.Engine.PPOCR.id
+        val engine = OcrEngine.Engine.entries.firstOrNull { it.id == engineId } ?: OcrEngine.Engine.PPOCR
         val width = inputData.getInt(KEY_WIDTH, 1240)
 
         return try {
@@ -68,7 +76,8 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
             sb.append("Input: $rawName ($kind)\n")
             val mode = listOf(
                 if (useText) "text layer" else null,
-                if (useOcr) "OCR [$lang]" else null
+                if (useOcr) "OCR [${engine.label}" +
+                    (if (engine == OcrEngine.Engine.TESS) ": $lang]" else "]") else null
             ).filterNotNull().joinToString(" + ")
             sb.append("Mode: $mode\n")
             sb.append("=".repeat(60)).append("\n\n")
@@ -81,23 +90,31 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
                     else emptyList()
 
                 if (useOcr) {
+                    requireOcrModel(ctx, engine, lang)
                     // Load model from LOCAL STORAGE into RAM once for the whole doc.
-                    OcrEngine.ensure(ctx, lang)
+                    val recognizer: (Bitmap, Int) -> String = { bmp, pageIdx ->
+                        OcrEngine.recognize(ctx, bmp, engine, lang) { done, total ->
+                            Notifications.progress(
+                                ctx, Notifications.CH_JOBS, Notifications.ID_READ,
+                                "Reading document", "Page ${pageIdx + 1} — reading $done/$total"
+                            )
+                        }
+                    }
                     try {
                         PdfTools.renderPages(ctx, uri, width) { index, bmp ->
                             pages = index + 1
                             Notifications.progress(
                                 ctx, Notifications.CH_JOBS, Notifications.ID_READ,
-                                "Reading document", "Page ${index + 1} — OCR…"
+                                "Reading document", "Page ${index + 1} — OCR (${engine.label})…"
                             )
                             val layer = embedded.getOrNull(index)?.trim().orEmpty()
                             val fromLayer = layer.length >= 40
                             val text = if (fromLayer) layer else try {
-                                OcrEngine.recognize(ctx, bmp, lang).trim()
+                                recognizer(bmp, index).trim()
                             } catch (t: Throwable) {
                                 "[OCR failed on this page: ${t.message}]"
                             }
-                            sb.append("----- Page ${index + 1} (${if (fromLayer) "text layer" else "OCR"}) -----\n")
+                            sb.append("----- Page ${index + 1} (${if (fromLayer) "text layer" else "OCR · " + engine.id}) -----\n")
                             sb.append(text.ifBlank { "[no text found]" })
                             sb.append("\n\n")
                             bmp.recycle()
@@ -118,19 +135,15 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
                 val bmp = withContext(Dispatchers.IO) { Images.loadScaled(ctx, uri, 2400) }
                 try {
                     if (useOcr) {
+                        requireOcrModel(ctx, engine, lang)
                         Notifications.progress(
                             ctx, Notifications.CH_JOBS, Notifications.ID_READ,
-                            "Reading document", "OCR…"
+                            "Reading document", "OCR (${engine.label})…"
                         )
-                        OcrEngine.ensure(ctx, lang)
-                        try {
-                            pages = 1
-                            val text = OcrEngine.recognize(ctx, bmp, lang).trim()
-                            sb.append("----- OCR result -----\n")
-                            sb.append(text.ifBlank { "[no text found]" }).append("\n")
-                        } finally {
-                            OcrEngine.release("image OCR finished")
-                        }
+                        pages = 1
+                        val text = OcrEngine.recognize(ctx, bmp, engine, lang).trim()
+                        sb.append("----- OCR result (${engine.label}) -----\n")
+                        sb.append(text.ifBlank { "[no text found]" }).append("\n")
                     } else {
                         sb.append("[OCR disabled — a plain image has no text layer]\n")
                     }
@@ -179,9 +192,22 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
         const val KEY_TEXT_LAYER = "textLayer"
         const val KEY_OCR = "ocr"
         const val KEY_LANG = "lang"
+        const val KEY_ENGINE = "engine"
         const val KEY_WIDTH = "width"
         const val KEY_OUT = "out"
         const val UNIQUE_NAME = "job-read"
+
+        /** Fail fast (with an actionable message) when the picked model isn't on-device. */
+        private fun requireOcrModel(ctx: Context, engine: OcrEngine.Engine, lang: String) {
+            when (engine) {
+                OcrEngine.Engine.PPOCR -> if (!ModelCatalog.isComplete(ctx, ModelCatalog.PPOCR))
+                    throw IllegalStateException("PP-OCRv4 printed-text model not downloaded — get it in the Models tab (~16 MB).")
+                OcrEngine.Engine.TROCR -> if (!ModelCatalog.isComplete(ctx, ModelCatalog.TROCR))
+                    throw IllegalStateException("TrOCR handwriting model not downloaded — get it in the Models tab (~340 MB).")
+                OcrEngine.Engine.TESS -> if (ModelStore.downloadedCodes(ctx).isEmpty())
+                    throw IllegalStateException("No Tesseract language pack downloaded — get one in the Models tab.")
+            }
+        }
 
         fun enqueue(
             ctx: Context,
@@ -189,7 +215,8 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
             kind: String,
             useText: Boolean,
             useOcr: Boolean,
-            lang: String
+            lang: String,
+            engine: OcrEngine.Engine
         ) {
             WorkManager.getInstance(ctx).enqueueUniqueWork(
                 UNIQUE_NAME,
@@ -203,6 +230,7 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
                             KEY_TEXT_LAYER to useText,
                             KEY_OCR to useOcr,
                             KEY_LANG to lang,
+                            KEY_ENGINE to engine.id,
                             KEY_WIDTH to 1240
                         )
                     )

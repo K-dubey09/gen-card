@@ -7,23 +7,26 @@ import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.File
 
 /**
- * On-demand OCR engine around Tesseract (Tesseract4Android).
+ * OCR facade with a USER CHOICE of engine:
  *
- * Local-storage ↔ RAM lifecycle (per requirement):
+ *  - [Engine.PPOCR]   — PP-OCRv4 det+rec+cls, ~16 MB, best printed-text
+ *                       size/accuracy (default for scanned pages).
+ *  - [Engine.TROCR]   — TrOCR-base-handwritten int8, ~340 MB, the only proven
+ *                       on-device handwriting model (optional download).
+ *  - [Engine.TESS]    — Tesseract LSTM language packs (20 languages, ~1-15 MB
+ *                       each) — kept for non-CJK printed languages.
  *
- *      local storage (filesDir/tessdata/<lang>.traineddata)  — persistent, "local memory"
- *                    │  load: TessBaseAPI.init() when a job needs it
- *                    ▼
- *                RAM (model in memory)                  ← only while working
- *                    │  unload: recycle() when the job ends, or when
- *                    │  Android signals memory pressure (App.onTrimMemory)
- *                    ▼
- *      local storage (untouched — instant reload next time, no re-download)
- *
- * The engine is a process-wide singleton guarded by a lock: concurrent jobs
- * queue instead of double-loading the model.
+ * Every engine follows the same local-storage ⇄ RAM lifecycle: the model is
+ * loaded from app-local storage when a job starts and unloaded right after
+ * (also on memory pressure via App.onTrimMemory). Nothing stays resident.
  */
 object OcrEngine {
+
+    enum class Engine(val id: String, val label: String) {
+        PPOCR("ppocr", "PP-OCRv4 — printed text (16 MB)"),
+        TROCR("trocr", "TrOCR — handwriting (340 MB)"),
+        TESS("tess", "Tesseract — language packs")
+    }
 
     private var tess: TessBaseAPI? = null
     private var loadedTag: String? = null
@@ -35,8 +38,10 @@ object OcrEngine {
     val loadedLanguages: String?
         get() = synchronized(lock) { loadedTag }
 
+    // ── Tesseract (legacy path, unchanged behaviour) ────────────────────────
+
     /** Load the given language pack(s) from local storage into RAM (idempotent). */
-    fun ensure(ctx: Context, tag: String) {
+    fun ensureTess(ctx: Context, tag: String) {
         synchronized(lock) {
             if (tess != null && loadedTag == tag) return
             if (tess != null && loadedTag != tag) release("switching language pack")
@@ -57,13 +62,12 @@ object OcrEngine {
             }
             tess = api
             loadedTag = tag
-            Log.i(TAG, "OCR model '$tag' loaded from local storage into RAM")
+            Log.i(TAG, "Tesseract model '$tag' loaded from local storage into RAM")
         }
     }
 
-    /** Recognise a bitmap. Loads the model on demand; caller decides when to unload. */
-    fun recognize(ctx: Context, bitmap: Bitmap, tag: String): String {
-        ensure(ctx, tag)
+    fun recognizeTess(ctx: Context, bitmap: Bitmap, tag: String): String {
+        ensureTess(ctx, tag)
         synchronized(lock) {
             val api = tess ?: throw IllegalStateException("OCR engine not loaded")
             api.setImage(bitmap)
@@ -71,19 +75,40 @@ object OcrEngine {
         }
     }
 
-    /** Unload the model from RAM. Safe to call any time; model stays on disk. */
+    // ── unified dispatch ────────────────────────────────────────────────────
+
+    /**
+     * Recognise a bitmap with the chosen engine.
+     * @param onProgress optional (done, total) callback — TrOCR reports per line,
+     *                   PP-OCR per text box, Tesseract reports (1,1).
+     */
+    fun recognize(
+        ctx: Context,
+        bitmap: Bitmap,
+        engine: Engine,
+        tessLang: String = "eng",
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): String = when (engine) {
+        Engine.PPOCR -> PaddleOcrEngine.recognize(ctx, bitmap, onProgress)
+        Engine.TROCR -> TrocrEngine.recognize(ctx, bitmap, onProgress)
+        Engine.TESS -> recognizeTess(ctx, bitmap, tessLang)
+    }
+
+    /** Unload EVERY engine's model from RAM. Model files stay on local storage. */
     fun release(reason: String) {
         synchronized(lock) {
-            val t = tess ?: return
+            val t = tess ?: null
             tess = null
             loadedTag = null
             try {
-                t.recycle()
+                t?.recycle()
             } catch (e: Exception) {
-                Log.w(TAG, "recycle failed: ${e.message}")
+                Log.w(TAG, "tesseract recycle failed: ${e.message}")
             }
-            Log.i(TAG, "OCR model unloaded from RAM (reason: $reason)")
         }
+        PaddleOcrEngine.release(reason)
+        TrocrEngine.release(reason)
+        Log.i(TAG, "OCR models unloaded from RAM (reason: $reason)")
     }
 
     private const val TAG = "OcrEngine"

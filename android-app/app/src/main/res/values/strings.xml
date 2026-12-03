@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">GenCard Mobile</string>
-    <string name="subtitle">HTML • JSON → Image &amp; PDF • Offline OCR</string>
+    <string name="subtitle">HTML • JSON → Image &amp; PDF • OCR (PP-OCRv4 / TrOCR) • GraphRAG cards • Offline SLM</string>
 </resources>

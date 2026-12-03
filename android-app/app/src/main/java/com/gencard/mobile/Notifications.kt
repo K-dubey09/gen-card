@@ -15,6 +15,7 @@ object Notifications {
     const val ID_MODEL_DL = 1001
     const val ID_CREATE = 1002
     const val ID_READ = 1003
+    const val ID_CARDS = 1004
 
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

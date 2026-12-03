@@ -9,6 +9,10 @@
         android:icon="@android:drawable/ic_menu_view"
         android:title="Read" />
     <item
+        android:id="@+id/nav_cards"
+        android:icon="@android:drawable/ic_menu_sort_by_size"
+        android:title="Cards" />
+    <item
         android:id="@+id/nav_models"
         android:icon="@android:drawable/ic_menu_manage"
         android:title="Models" />

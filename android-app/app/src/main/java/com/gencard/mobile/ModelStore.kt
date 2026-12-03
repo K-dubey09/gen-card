@@ -25,7 +25,7 @@ import java.net.URL
  */
 object ModelStore {
 
-    data class Lang(val code: String, val label: String, val url: String)
+    data class Lang(val code: String, val label: String, val url: String, val approxBytes: Long = -1L)
 
     private const val BASE = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main"
 
