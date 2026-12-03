@@ -3,6 +3,7 @@ package com.gencard.mobile
 import android.content.Context
 import android.util.Log
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession
 import java.io.File
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -87,9 +88,9 @@ object LlmEngine {
         temperature: Float = 0.35f
     ): String {
         val ctxLlm = llm ?: throw IllegalStateException("SLM not loaded")
-        val session = LlmInference.Session.createFromOptions(
+        val session = LlmInferenceSession.createFromOptions(
             ctxLlm,
-            LlmInference.Session.LlmSessionOptions.builder()
+            LlmInferenceSession.LlmInferenceSessionOptions.builder()
                 .setTemperature(temperature)
                 .setTopK(40)
                 .build()
