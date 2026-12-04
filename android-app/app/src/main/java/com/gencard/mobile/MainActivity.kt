@@ -3,6 +3,7 @@ package com.gencard.mobile
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +16,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.RadioButton
@@ -31,6 +33,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.gencard.mobile.work.CardsJobWorker
+import com.gencard.mobile.work.ChatJobWorker
 import com.gencard.mobile.work.CreateJobWorker
 import com.gencard.mobile.work.ModelDownloadWorker
 import com.gencard.mobile.work.ReadJobWorker
@@ -43,11 +46,17 @@ import java.util.concurrent.ConcurrentHashMap
 class MainActivity : AppCompatActivity() {
 
     // ── views ─────────────────────────────────────────────────────────────
+    private lateinit var tabChat: ScrollView
     private lateinit var tabCreate: ScrollView
     private lateinit var tabRead: ScrollView
     private lateinit var tabCards: ScrollView
     private lateinit var tabModels: ScrollView
     private lateinit var tabHistory: ScrollView
+    private lateinit var llChatMessages: LinearLayout
+    private lateinit var etChat: EditText
+    private lateinit var tvChatDoc: TextView
+    private lateinit var tvChatStatus: TextView
+    private lateinit var spChatConv: Spinner
     private lateinit var rbHtml: RadioButton
     private lateinit var rbJson: RadioButton
     private lateinit var etContent: EditText
@@ -112,6 +121,22 @@ class MainActivity : AppCompatActivity() {
     private var pickedCards: Uri? = null
     private var pickedCardsKind: String = "pdf"
 
+    // ── Chat tab state ────────────────────────────────────────────────
+    private var currentConv: com.gencard.mobile.chat.ChatModels.Conversation? = null
+    private var pickedChat: Uri? = null
+    private var pickedChatName: String = ""
+    private val chatConvIds = mutableListOf<String>()
+
+    private val pickChat =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                takePersistable(uri)
+                pickedChat = uri
+                pickedChatName = Query.nameOf(this, uri) ?: uri.lastPathSegment ?: "file"
+                tvChatDoc.text = "Attached: $pickedChatName"
+            }
+        }
+
     private val notifPerm =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -161,6 +186,7 @@ class MainActivity : AppCompatActivity() {
 
         bindViews()
         wireTabs()
+        wireChatTab()
         wireCreateTab()
         wireReadTab()
         wireCardsTab()
@@ -176,6 +202,14 @@ class MainActivity : AppCompatActivity() {
         refreshHistory()
         observeWork()
 
+        // Chat: resume the most recent conversation (or start fresh)
+        currentConv = com.gencard.mobile.chat.ChatStore.list(this).firstOrNull()
+            ?: com.gencard.mobile.chat.ChatStore.newConversation().also {
+                com.gencard.mobile.chat.ChatStore.save(this, it)
+            }
+        refreshConvSpinner()
+        renderChat()
+
         // Prefill a tiny working example so first-run users can just press the button.
         etContent.setText(
             "<!doctype html><html><head><meta charset=\"utf-8\"><style>" +
@@ -189,6 +223,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindViews() {
+        tabChat = findViewById(R.id.tab_chat)
         tabCreate = findViewById(R.id.tab_create)
         tabRead = findViewById(R.id.tab_read)
         tabCards = findViewById(R.id.tab_cards)
@@ -217,6 +252,11 @@ class MainActivity : AppCompatActivity() {
         tvCardsStatus = findViewById(R.id.tv_cards_status)
         llBundles = findViewById(R.id.ll_bundles)
         llHistory = findViewById(R.id.ll_history)
+        llChatMessages = findViewById(R.id.ll_chat_messages)
+        etChat = findViewById(R.id.et_chat)
+        tvChatDoc = findViewById(R.id.tv_chat_doc)
+        tvChatStatus = findViewById(R.id.tv_chat_status)
+        spChatConv = findViewById(R.id.sp_chat_conv)
 
         spWidth.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -238,31 +278,70 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun wireTabs() {
-        val nav = findViewById<com.google.android.material.bottomnavigation.BottomNavigationView>(R.id.bottom_nav)
-        // NOTE: menu + label visibility are set programmatically instead of via
-        // `app:` XML attributes — some aapt2 builds fail to resolve res-auto
-        // layout attributes at link time; programmatic setup is equivalent.
-        nav.inflateMenu(R.menu.bottom_nav)
-        nav.labelVisibilityMode =
-            com.google.android.material.bottomnavigation.LabelVisibilityMode.LABEL_VISIBILITY_LABELED
-        nav.setOnItemSelectedListener { item ->
-            val target = when (item.itemId) {
-                R.id.nav_create -> tabCreate
-                R.id.nav_read -> tabRead
-                R.id.nav_cards -> tabCards
-                R.id.nav_models -> tabModels
-                R.id.nav_history -> tabHistory
-                else -> tabCreate
+        val nav = findViewById<LinearLayout>(R.id.nav_bar)
+        // 6 destinations — a custom bar (BottomNavigationView caps at 5 items).
+        // Labels are built programmatically: same aapt2-safe approach as the
+        // rest of the navigation wiring.
+        val items = listOf(
+            R.id.nav_chat to "Chat",
+            R.id.nav_create to "Create",
+            R.id.nav_read to "Read",
+            R.id.nav_cards to "Cards",
+            R.id.nav_models to "Models",
+            R.id.nav_history to "History"
+        )
+        val allTabs = listOf(tabChat, tabCreate, tabRead, tabCards, tabModels, tabHistory)
+        for (pair in items) {
+            val (itemId, label) = pair
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11f
+                gravity = android.view.Gravity.CENTER
+                setPadding(0, dp(8), 0, dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.MATCH_PARENT, 1f
+                )
+                setOnClickListener {
+                    val target = when (itemId) {
+                        R.id.nav_chat -> tabChat
+                        R.id.nav_create -> tabCreate
+                        R.id.nav_read -> tabRead
+                        R.id.nav_cards -> tabCards
+                        R.id.nav_models -> tabModels
+                        else -> tabHistory
+                    }
+                    allTabs.forEach { it.visibility = View.GONE }
+                    target.visibility = View.VISIBLE
+                    setActiveNav(nav, itemId)
+                    when (itemId) {
+                        R.id.nav_models -> buildModelsTab()
+                        R.id.nav_history -> refreshHistory()
+                        R.id.nav_chat -> renderChat()
+                    }
+                }
             }
-            listOf(tabCreate, tabRead, tabCards, tabModels, tabHistory).forEach {
-                it.visibility = View.GONE
-            }
-            target.visibility = View.VISIBLE
-            when (item.itemId) {
-                R.id.nav_models -> buildModelsTab()
-                R.id.nav_history -> refreshHistory()
-            }
-            true
+            nav.addView(tv)
+        }
+        // default tab = Chat (the headline feature)
+        allTabs.forEach { it.visibility = View.GONE }
+        tabChat.visibility = View.VISIBLE
+        setActiveNav(nav, R.id.nav_chat)
+    }
+
+    /** Highlights the active destination of the custom 6-item bar. */
+    private fun setActiveNav(nav: LinearLayout, activeId: Int) {
+        val ids = listOf(
+            R.id.nav_chat, R.id.nav_create, R.id.nav_read,
+            R.id.nav_cards, R.id.nav_models, R.id.nav_history
+        )
+        for (i in ids.indices) {
+            val child = nav.getChildAt(i) as? TextView ?: continue
+            val active = ids[i] == activeId
+            child.setTextColor(
+                if (active) ContextCompat.getColor(this, R.color.primary_dark)
+                else ContextCompat.getColor(this, R.color.ink)
+            )
+            child.setTypeface(child.typeface, if (active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
         }
     }
 
@@ -373,6 +452,308 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ══════════════════════════════════════════════════════════════════════
+    //  CHAT TAB — talk with the on-device 1.5B model, attach any file
+    // ══════════════════════════════════════════════════════════════════════
+
+    private fun wireChatTab() {
+        findViewById<Button>(R.id.btn_chat_attach).setOnClickListener {
+            pickChat.launch(
+                arrayOf(
+                    "application/pdf",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "application/msword",
+                    "image/*",
+                    "text/*",
+                    "application/json",
+                    "text/csv",
+                    "application/octet-stream"
+                )
+            )
+        }
+        findViewById<Button>(R.id.btn_chat_new).setOnClickListener {
+            val conv = com.gencard.mobile.chat.ChatStore.newConversation()
+            com.gencard.mobile.chat.ChatStore.save(this, conv)
+            currentConv = conv
+            pickedChat = null; pickedChatName = ""
+            tvChatDoc.text = "No file attached"
+            renderChat(); refreshConvSpinner()
+        }
+        findViewById<Button>(R.id.btn_chat_delete).setOnClickListener {
+            val conv = currentConv ?: return@setOnClickListener
+            com.gencard.mobile.chat.ChatStore.delete(this, conv.id)
+            currentConv = com.gencard.mobile.chat.ChatStore.newConversation().also {
+                com.gencard.mobile.chat.ChatStore.save(this, it)
+            }
+            pickedChat = null; pickedChatName = ""
+            tvChatDoc.text = "No file attached"
+            renderChat(); refreshConvSpinner()
+            toast("Chat deleted")
+        }
+        spChatConv.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                if (pos < 0 || pos >= chatConvIds.size) return
+                val cid = chatConvIds[pos]
+                if (cid == currentConv?.id) return
+                currentConv = com.gencard.mobile.chat.ChatStore.load(this@MainActivity, cid)
+                renderChat()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        findViewById<Button>(R.id.btn_chat_send).setOnClickListener {
+            sendChatMessage()
+        }
+    }
+
+    private fun sendChatMessage() {
+        val text = etChat.text.toString().trim()
+        val uri = pickedChat
+        if (text.isEmpty() && uri == null) {
+            toast("Type a message or attach a file first")
+            return
+        }
+        // LLM prerequisites — fail HERE with the actionable message instead of
+        // inside the worker, so the user sees it instantly on the button press.
+        val missing = mutableListOf<String>()
+        if (!ModelCatalog.isComplete(this, ModelCatalog.LLM)) missing.add(ModelCatalog.LLM.label)
+        if (uri != null && !ModelCatalog.isComplete(this, ModelCatalog.EMBEDDER)) {
+            missing.add(ModelCatalog.EMBEDDER.label)
+        }
+        if (missing.isNotEmpty()) {
+            toast("Download first (Models tab): " + missing.joinToString())
+            return
+        }
+
+        val conv = currentConv ?: com.gencard.mobile.chat.ChatStore.newConversation().also {
+            com.gencard.mobile.chat.ChatStore.save(this, it)
+            currentConv = it
+        }
+        // Persist the user turn HERE (with a known id); the worker only adds
+        // it when it is missing — no duplicates, no lost queued messages.
+        val msgId = System.currentTimeMillis() * 1000 + (0..999).random()
+        val userMsg = com.gencard.mobile.chat.ChatModels.ChatMessage(
+            id = msgId,
+            role = com.gencard.mobile.chat.ChatModels.Role.USER,
+            text = text,
+            tsMs = System.currentTimeMillis()
+        )
+        val updated = conv.copy(messages = com.gencard.mobile.chat.ChatModels.trim(conv.messages + userMsg))
+            .let { it.copy(title = com.gencard.mobile.chat.ChatModels.titleFor(it.messages)) }
+        com.gencard.mobile.chat.ChatStore.save(this, updated)
+        currentConv = updated
+
+        ChatJobWorker.enqueue(
+            this,
+            convId = conv.id,
+            text = text,
+            uri = uri?.toString(),
+            name = pickedChatName.ifBlank { null },
+            userMsgId = msgId
+        )
+
+        etChat.setText("")
+        pickedChat = null; pickedChatName = ""
+        tvChatDoc.text = "No file attached"
+        tvChatStatus.text = "Turn queued — parsing / indexing / generation run in the background"
+        renderChat()
+        refreshConvSpinner()
+    }
+
+    /** Rebuilds the message list from the persisted conversation. */
+    private fun renderChat() {
+        llChatMessages.removeAllViews()
+        val conv = currentConv
+        if (conv == null || conv.messages.isEmpty()) {
+            llChatMessages.addView(chatWelcomeView())
+            return
+        }
+        for (m in conv.messages) {
+            llChatMessages.addView(when (m.role) {
+                com.gencard.mobile.chat.ChatModels.Role.USER -> userBubble(m)
+                else -> assistantBubble(m)
+            })
+        }
+        tabChat.post { tabChat.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun chatWelcomeView(): View = TextView(this).apply {
+        text = "Chat with your offline model (Qwen2.5-1.5B).\n\n" +
+            "Type a message, or attach a PDF / DOCX / TXT / image — it is read with " +
+            "the right local OCR (text layer, PP-OCRv4 or Tesseract in all your " +
+            "downloaded languages), embedded into the GraphRAG knowledge graph, and " +
+            "every answer is generated on-device.\n\n" +
+            "The model can answer with rendered study cards <card> and generated " +
+            "posters <poster> — they appear right here in the chat."
+        textSize = 13f
+        setPadding(dp(8), dp(16), dp(8), dp(8))
+    }
+
+    private fun bubbleFrame(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        lp.setMargins(0, 0, 0, dp(8))
+        layoutParams = lp
+        setPadding(dp(10), dp(8), dp(10), dp(8))
+    }
+
+    private fun userBubble(m: com.gencard.mobile.chat.ChatModels.ChatMessage): View =
+        bubbleFrame().apply {
+            setBackgroundColor(0xFFd1fae5.toInt()) // soft green — user side
+            addView(TextView(this@MainActivity).apply {
+                text = m.text.ifBlank { "(attached file)" }
+                textSize = 14f
+                setTextColor(ContextCompat.getColor(context, R.color.ink))
+            })
+            if (m.attachment != null) {
+                addView(TextView(this@MainActivity).apply {
+                    text = "[attached: " + m.attachment.name + "]"
+                    textSize = 11f
+                    setTextColor(0xFF047857.toInt())
+                    setPadding(0, dp(3), 0, 0)
+                })
+            }
+        }
+
+    private fun assistantBubble(m: com.gencard.mobile.chat.ChatModels.ChatMessage): View =
+        bubbleFrame().apply {
+            setBackgroundColor(0xFFFFFFFF.toInt())
+            if (m.isPending) {
+                addView(TextView(this@MainActivity).apply {
+                    text = m.stage + " …"
+                    textSize = 13f
+                    setTextColor(0xFF64748B.toInt())
+                })
+                return@apply
+            }
+            if (m.text.isNotBlank()) {
+                addView(TextView(this@MainActivity).apply {
+                    text = m.text
+                    textSize = 14f
+                    setTextColor(ContextCompat.getColor(context, R.color.ink))
+                    setTextIsSelectable(true)
+                })
+            }
+            for (card in m.cards) addView(chatCardView(card))
+            for (img in m.images) addView(chatImageView(img))
+        }
+
+    /** Native rendered study card (same palette as the web app / PDF sheets). */
+    private fun chatCardView(c: CardSanitizer.Card): View {
+        val palette = mapOf(
+            "emerald" to (0xFF065f46.toInt() to 0xFFa7f3d0.toInt()),
+            "teal" to (0xFF115e59.toInt() to 0xFF99f6e4.toInt()),
+            "amber" to (0xFF92400e.toInt() to 0xFFfde68a.toInt()),
+            "rose" to (0xFF9f1239.toInt() to 0xFFfecdd3.toInt()),
+            "violet" to (0xFF5b21b6.toInt() to 0xFFddd6fe.toInt()),
+            "cyan" to (0xFF155e75.toInt() to 0xFFa5f3fc.toInt()),
+            "orange" to (0xFF9a3412.toInt() to 0xFFfed7aa.toInt()),
+            "lime" to (0xFF3f6212.toInt() to 0xFFd9f99d.toInt())
+        )
+        val pair = palette[c.color] ?: (palette["teal"]!!)
+        val fg = pair.first
+        val bg = pair.second
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.setMargins(0, dp(8), 0, 0)
+            layoutParams = lp
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setBackgroundColor(bg)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(bg)
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(2), fg)
+            }
+        }
+        wrap.addView(TextView(this).apply {
+            text = c.category.uppercase() + " · importance " + c.importance + "/5"
+            textSize = 10f
+            setTextColor(fg)
+        })
+        wrap.addView(TextView(this).apply {
+            text = c.title
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(fg)
+            setPadding(0, dp(2), 0, dp(2))
+        })
+        wrap.addView(TextView(this).apply {
+            text = c.explanation
+            textSize = 13f
+            setTextColor(fg)
+        })
+        if (c.keyPoints.isNotEmpty()) {
+            wrap.addView(TextView(this).apply {
+                text = c.keyPoints.joinToString("\n") { "• $it" }
+                textSize = 12f
+                setTextColor(fg)
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+        wrap.addView(TextView(this).apply {
+            text = c.summary
+            textSize = 11f
+            setTextColor(fg)
+            setPadding(0, dp(4), 0, 0)
+        })
+        return wrap
+    }
+
+    /** Generated poster / extracted document image — tap to open full-size. */
+    private fun chatImageView(path: String): View {
+        val f2 = File(path)
+        val iv = ImageView(this).apply {
+            adjustViewBounds = true
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.setMargins(0, dp(8), 0, 0)
+            layoutParams = lp
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), 0xFFcbd5e1.toInt())
+            }
+            setOnClickListener { openOutput(path) }
+        }
+        if (f2.exists()) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val bmp = decodeScaled(f2, 720)
+                withContext(Dispatchers.Main) { if (bmp != null) iv.setImageBitmap(bmp) }
+            }
+        } else {
+            iv.visibility = View.GONE
+        }
+        return iv
+    }
+
+    private fun decodeScaled(f2: File, maxDim: Int): android.graphics.Bitmap? = try {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f2.absolutePath, opts)
+        var sample = 1
+        val largest = maxOf(opts.outWidth, opts.outHeight).coerceAtLeast(1)
+        while (largest / sample > maxDim) sample *= 2
+        BitmapFactory.decodeFile(f2.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Spinner of past conversations (newest first). */
+    private fun refreshConvSpinner() {
+        val convs = com.gencard.mobile.chat.ChatStore.list(this)
+        chatConvIds.clear(); chatConvIds.addAll(convs.map { it.id })
+        val labels = convs.map { it.title.ifBlank { "Chat" } }
+        spChatConv.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item,
+            labels.ifEmpty { listOf("No chats yet") }
+        )
+        val pos = convs.indexOfFirst { it.id == currentConv?.id }
+        if (pos >= 0) spChatConv.setSelection(pos)
+    }
+
     private fun observeWork() {
         val wm = WorkManager.getInstance(this)
 
@@ -414,6 +795,33 @@ class MainActivity : AppCompatActivity() {
                 else -> ""
             }
             if (wi.state.isFinished) refreshHistory()
+        }
+
+        // Chat: any state change re-renders the conversation (pending stages,
+        // parse reports, final replies all appear live inside the chat)
+        wm.getWorkInfosForUniqueWorkLiveData(ChatJobWorker.UNIQUE_NAME).observe(this) { list ->
+            val wi = list?.lastOrNull() ?: return@observe
+            tvChatStatus.text = when (wi.state) {
+                WorkInfo.State.ENQUEUED -> "Turn queued — runs after the current turn"
+                WorkInfo.State.RUNNING -> wi.progress.getString("msg") ?: "Working…"
+                WorkInfo.State.SUCCEEDED -> ""
+                WorkInfo.State.FAILED -> "Turn failed — see the message in the chat"
+                else -> ""
+            }
+            if (wi.state == WorkInfo.State.ENQUEUED || wi.state == WorkInfo.State.RUNNING) {
+                currentConv = currentConv?.id?.let {
+                    com.gencard.mobile.chat.ChatStore.load(this, it)
+                } ?: currentConv
+                renderChat()
+            }
+            if (wi.state.isFinished) {
+                currentConv = currentConv?.id?.let {
+                    com.gencard.mobile.chat.ChatStore.load(this, it)
+                } ?: currentConv
+                renderChat()
+                refreshConvSpinner()
+                if (wi.state == WorkInfo.State.SUCCEEDED) refreshHistory()
+            }
         }
 
         // Model downloads: update the affected cards IN PLACE (throttled).

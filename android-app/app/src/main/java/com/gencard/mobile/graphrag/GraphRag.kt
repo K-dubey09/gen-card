@@ -202,6 +202,81 @@ object GraphRag {
         )
     }
 
+    /**
+     * Retrieval across ALL indexed documents — the chat's memory. Every doc
+     * gets a normal [retrieve]; the per-doc packs are then re-ranked by their
+     * best chunk/entity cosine and merged under one budget, each section
+     * prefixed with the document it came from so the SLM can cite it.
+     */
+    fun retrieveAcross(
+        ctx: Context,
+        query: String,
+        contextBudgetChars: Int = 900
+    ): Packed? {
+        val store = GraphStore(ctx)
+        val docIds = store.docIds()
+        if (docIds.isEmpty()) return null
+
+        Embedder.ensure(ctx)
+        val qvec = Embedder.embedOne(query)
+
+        data class Scored(val docId: Long, val docName: String, val packed: Packed, val best: Float)
+
+        val scored = ArrayList<Scored>()
+        for (docId in docIds.take(12)) {
+            val packed = retrieve(ctx, docId, query, contextBudgetChars = Int.MAX_VALUE)
+            val name = store.docName(docId) ?: "document #" + docId
+            val bestChunk = packed.chunks.maxOfOrNull { c ->
+                c.vec?.let { Embedder.cosine(qvec, it) } ?: -1f
+            } ?: -1f
+            val bestEntity = packed.entities.maxOfOrNull { e ->
+                e.vec?.let { Embedder.cosine(qvec, it) } ?: -1f
+            } ?: -1f
+            if (bestChunk > -0.5f || bestEntity > -0.5f) {
+                scored.add(Scored(docId, name, packed, maxOf(bestChunk, bestEntity)))
+            }
+        }
+        Embedder.release("cross-doc retrieval done")
+        if (scored.isEmpty()) return null
+        scored.sortByDescending { it.best }
+
+        // merge: best document speaks first, later docs fill the remaining budget
+        val sb = StringBuilder()
+        var used = 0
+        var first = true
+        var topEntities = listOf<GraphStore.EntityRow>()
+        var topRelations = listOf<GraphStore.RelationRow>()
+        var topChunks = listOf<GraphStore.ChunkRow>()
+        var topCommunities = listOf<String>()
+
+        for (s in scored) {
+            if (used >= contextBudgetChars) break
+            val room = contextBudgetChars - used
+            val body = s.packed.context
+            if (body.isBlank()) continue
+            val share = if (first) room else (room * 0.5f).toInt().coerceAtLeast(220)
+            val part = body.take(share)
+            val header = if (first) "" else "[from \u201C" + s.docName + "\u201D]\n"
+            sb.append(header).append(part).append("\n\n")
+            used += part.length + header.length + 2
+            first = false
+            if (topEntities.isEmpty()) {
+                topEntities = s.packed.entities
+                topRelations = s.packed.relations
+                topChunks = s.packed.chunks
+                topCommunities = s.packed.communitySummaries
+            }
+        }
+        if (sb.isBlank()) return null
+        return Packed(
+            context = sb.toString().trim(),
+            entities = topEntities,
+            relations = topRelations,
+            chunks = topChunks,
+            communitySummaries = topCommunities
+        )
+    }
+
     /** Deterministic, budgeted, citation-aware context assembly. */
     private fun packContext(
         entities: List<GraphStore.EntityRow>,

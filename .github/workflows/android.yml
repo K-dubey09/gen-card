@@ -30,6 +30,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Kotlin JVM gate BEFORE Gradle: full-tree compile against the stub set
+      # (same kotlinc version as the project) + behaviour tests of the pure
+      # chat logic (OCR router decision table, tag protocol, DOCX reader,
+      # prompt budgets). Catches whole-tree breakage before the Gradle run.
+      - name: Kotlin JVM verify (full-tree compile + chat logic tests)
+        run: ./verify/verify.sh
+
       - name: Set up Gradle (caches dependencies)
         uses: gradle/actions/setup-gradle@v3
 

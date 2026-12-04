@@ -149,6 +149,23 @@ class GraphStore(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    /** All indexed document ids, oldest first (used by cross-doc chat retrieval). */
+    fun docIds(): List<Long> {
+        val out = mutableListOf<Long>()
+        readableDatabase.rawQuery("SELECT id FROM documents ORDER BY id", null).use { c ->
+            while (c.moveToNext()) out.add(c.getLong(0))
+        }
+        return out
+    }
+
+    /** Display name of a document id (null when gone). */
+    fun docName(docId: Long): String? {
+        readableDatabase.rawQuery(
+            "SELECT name FROM documents WHERE id=? LIMIT 1", arrayOf(docId.toString())
+        ).use { c -> if (c.moveToFirst()) return c.getString(0) }
+        return null
+    }
+
     // ── chunks ─────────────────────────────────────────────────────────────
 
     fun insertChunk(docId: Long, page: Int, ord: Int, text: String, vec: FloatArray?): Long {
