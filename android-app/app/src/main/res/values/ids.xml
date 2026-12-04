@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The custom 6-item bottom bar (labels are built programmatically in
+         MainActivity). nav_create / nav_read / nav_cards / nav_models /
+         nav_history are declared by res/menu/bottom_nav.xml; nav_chat is the
+         chat-only destination and lives here. -->
+    <item name="nav_chat" type="id" />
+</resources>
