@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 /**
  * Pure JSON parsing for SLM knowledge extraction — deliberately FREE of any
- * engine/model dependency (no LlmEngine, no Android) so the JVM verify
+ * engine/model dependency (no SLM engine import, no Android) so the JVM verify
  * harness can test the parsing contracts directly.
  *
  * Two response shapes are handled:

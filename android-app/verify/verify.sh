@@ -43,7 +43,7 @@ CP="$JSON_JAR:$CORO_JAR"
 FAILED=0
 
 # ── 1. full-tree compile (stubs + all app sources minus CardSpec stack) ───
-echo "── [1/2] full-tree compile (kotlinc $KOTLINC_VERSION) ──"
+echo "── [1/4] full-tree compile (kotlinc $KOTLINC_VERSION) ──"
 FILES=()
 while IFS= read -r f; do
   case "$f" in
@@ -63,7 +63,7 @@ else
 fi
 
 # ── 2. behaviour tests (pure chat logic, no framework) ────────────────────
-echo "── [2/2] behaviour tests ──"
+echo "── [2/4] behaviour tests (chat pipeline) ──"
 TESTOUT=$("$KOTLINC" "$HERE/tests/VerifyChatLogic.kt" \
   "$APP/com/gencard/mobile/CardSanitizer.kt" \
   "$APP/com/gencard/mobile/chat/ChatModels.kt" \
@@ -85,6 +85,36 @@ else
   KLIB="$(cd "$(dirname "$KOTLINC")/.." && pwd)/lib/kotlin-stdlib.jar"
   java -cp "$CACHE/test-classes:$JSON_JAR:$KLIB" \
     VerifyChatLogicKt || FAILED=1
+fi
+
+# ── 3. behaviour tests (FAST GraphRAG build — SLM-free pipeline) ──────────
+echo "── [3/4] behaviour tests (fast GraphRAG) ──"
+GROUT=$("$KOTLINC" "$HERE/tests/VerifyLightGraph.kt" \
+  "$APP/com/gencard/mobile/graphrag/LightExtractor.kt" \
+  "$APP/com/gencard/mobile/graphrag/CommunityBuilder.kt" \
+  "$APP/com/gencard/mobile/graphrag/GraphRows.kt" \
+  "$APP/com/gencard/mobile/graphrag/Chunker.kt" \
+  "$APP/com/gencard/mobile/graphrag/ExtractionJson.kt" \
+  "$APP/com/gencard/mobile/dkr/Dkr.kt" \
+  -cp "$JSON_JAR" -d "$CACHE/graph-test-classes" 2>&1)
+if echo "$GROUT" | grep -q "error: "; then
+  echo "$GROUT" | grep "error: " | head -20
+  echo "GRAPH TEST COMPILE: FAILED"
+  FAILED=1
+else
+  KLIB2="$(cd "$(dirname "$KOTLINC")/.." && pwd)/lib/kotlin-stdlib.jar"
+  java -cp "$CACHE/graph-test-classes:$JSON_JAR:$KLIB2" \
+    VerifyLightGraphKt || FAILED=1
+fi
+
+# ── 4. structural guards — the fast path must stay SLM-free ────────────
+echo "── [4/4] structural guards ──"
+if grep -rn "LlmEngine" "$APP/com/gencard/mobile/graphrag/" >/dev/null 2>&1; then
+  echo "GUARD FAILED: SLM referenced inside graphrag/ (GraphRAG build must stay SLM-free):"
+  grep -rn "LlmEngine" "$APP/com/gencard/mobile/graphrag/"
+  FAILED=1
+else
+  echo "GUARD OK: graphrag/ has zero SLM references"
 fi
 
 if [ "$FAILED" -ne 0 ]; then

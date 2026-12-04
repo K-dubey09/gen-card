@@ -41,10 +41,11 @@ chapter 3") work from the same 1280-token budget.
  ┌────────────────────── GraphRAG INDEX (one pass) ─────────────────┐
  │  Chunker      ~1.1k-char chunks, page-tagged, 140-char overlap   │
  │  Embedder     MiniLM-L6 int8 (384-d) → chunk vectors             │
- │  SLM extract  Qwen2.5-1.5B: chunk → {entities[], relations[]}    │
+ │  LightExtract deterministic noun-phrase/relation mining, NO SLM  │
  │  Graph merge  dedupe by name, freq++, better desc, embed nodes   │
- │  Communities  label propagation → clusters → SLM summaries       │
+ │  Communities  label propagation → clusters → template summaries  │
  │  Store        SQLite: chunks‖entities‖relations‖communities      │
+ │  TOTAL        ~2-5 s on a phone (the SLM is NEVER loaded here)   │
  └──────────────────────────────┬──────────────────────────────────┘
                                 ▼
  ┌──────────────────── GraphRAG QUERY (per card) ───────────────────┐
@@ -105,35 +106,45 @@ Chosen over bge-small/E5-small because at 23 MB it keeps >95% of their
 retrieval quality on study material while being 3-4× smaller — the same
 size/accuracy philosophy as the PP-OCRv4 choice.
 
-## 5. Knowledge-graph construction with a 1.5B SLM
+## 5. Knowledge-graph construction WITHOUT an SLM
 
-Per chunk, one ChatML call with a strict JSON contract:
+Indexing is **deterministic linguistics** (`graphrag/LightExtractor.kt`) —
+zero model calls, milliseconds per chunk, byte-identical output for the same
+document:
 
-```
-{"entities":[{"name","type","desc"}],"relations":[{"head","relation","tail","desc"}]}
-```
+1. **Sentences** split on terminal punctuation (abbreviation-aware: "Dr.",
+   "etc." never end a sentence).
+2. **Candidate phrases** are noun-ish word n-grams (1-3) between stopwords AND
+   common verb forms (a ~300-entry break list, so "Calvin cycle uses ATP"
+   yields "Calvin cycle" + "ATP", not one fused string). Long CJK runs add
+   character 2/3-shingles.
+3. **RAKE-style scoring** — wordScore = degree/freq, phraseScore = Σ wordScore
+   × boosts (mid-sentence Capitalised ×1.5, ALL-CAPS acronym ×1.6,
+   sentence-initial ×1.3, single word ×1.5, repeated phrase ×1.3, early
+   position ×1.25); substring candidates fold into their best longer phrase;
+   top 16 per chunk.
+4. **Rule-based typing** — formula (digits + operators), fact (digits + units),
+   person (honorifics), place (geo nouns), term (acronyms/default), event
+   (years, war/revolution vocabulary), method, concept (abstract suffixes).
+5. **Relations from a pattern table** over the text BETWEEN two mentions in
+   one sentence: is / defined-as / includes / causes / uses / part-of /
+   depends-on / affects / has-example / alias-of / measured-in / occurs-in;
+   two co-mentioned entities in a short sentence get a "co-occurs" edge.
+6. **Descriptions are real sentences** from the document (definitional first)
+   — factual by construction, never hallucinated.
 
-Engineering that makes 1.5B output usable:
-
-1. **Temperature 0.2** — extraction is not creative writing.
-2. **Lenient parsing** — outermost-`{}` scan (fences and prose tolerated), then
-   a regex `"name":"…"` miner as last resort; a bad chunk never fails the index.
-3. **Entity merge** — case-insensitive name match inside the doc; frequency
-   bumps, longest description wins, one embedding per canonical concept.
-4. **Relation merge** — same (head, tail, rel) triples bump `weight`, so
-   repeated evidence across pages surfaces as high-weight edges.
-5. **Bounded output** — ≤ 10 entities + ≤ 10 relations per chunk keeps each
-   extraction inside the KV budget (chunk ≤ 1.4k chars ≈ 470 tok + rules +
-   JSON out ≈ 250 tok ⇒ ~800 tok total).
+Output shape is identical to the old SLM contract
+(`{entities[{name,type,desc}], relations[{head,relation,tail,desc}]}`), so the
+merge/embed/store/retrieve layers below are unchanged.
 
 ### Communities
 
 Label propagation over the undirected relation graph (≤ 8 iterations, weight =
 edge count), deterministic ordering, singletons folded into the largest
-community. Each of the top 8 communities gets a **2-3 sentence SLM summary** —
-that is the "global index" that lets a 1.5B model answer document-level
-questions. (Leiden/Louvain would need modularity optimisation + native code;
-for document-scale graphs of 30-300 nodes, LPA gives comparable clusters.)
+community. Each of the top 8 communities gets a **deterministic template
+summary** ("Theme: A, B, C. Links: A --is--> B") — the "global index" that
+lets the SLM answer document-level questions, at microseconds per theme
+instead of one model call per summary.
 
 ## 6. Retrieval + the 1280-token budget
 
@@ -153,8 +164,8 @@ visualBrief`), then the Kotlin `CardSanitizer` (mirror of the web
 `sanitizeCard`) clamps every field and strips links.
 
 Token math that keeps everything inside `ekv1280`:
-extraction ≈ 800 · community summary ≈ 350 · card ≈ 1000 (pack 640 + JSON out
-~300) — all < 1280.
+card ≈ 1000 (pack 640 + JSON out ~300) — the ONLY SLM call in the whole
+pipeline; indexing never touches the model.
 
 ## 7. The SLM: why ~1.5B
 
@@ -165,9 +176,11 @@ extraction ≈ 800 · community summary ≈ 350 · card ≈ 1000 (pack 640 + JSO
 | Qwen2.5-3B / Gemma-2-2B | 2-3B | Better prose, but ~3 GB RAM + 2× latency; OCR+embedder sessions push low-RAM phones into LMK kills |
 
 Numbers on a mid-range 2024 phone (8 GB): load ~6-10 s, ~4-8 tok/s CPU,
-~12-20 tok/s GPU. A card (~250 out-tokens) ≈ 15-40 s; a 20-chunk index ≈
-3-8 min of SLM time — background WorkManager job with live progress, so the
-app can be closed and the work finishes.
+~12-20 tok/s GPU. A card (~250 out-tokens) ≈ 15-40 s. INDEXING NO LONGER USES
+THE SLM at all — a 48-chunk index builds in ~2-5 s (MiniLM embeddings +
+deterministic extraction), so attaching a document to chat costs seconds of
+setup and the model is loaded once, only to answer. Background WorkManager
+jobs with live progress, so the app can be closed and the work finishes.
 
 ## 8. OCR engines (the user chooses)
 

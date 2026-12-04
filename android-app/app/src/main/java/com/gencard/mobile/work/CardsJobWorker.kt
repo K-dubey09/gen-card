@@ -30,7 +30,9 @@ import com.gencard.mobile.dkr.DkrStore
 import com.gencard.mobile.dkr.DocMeta
 import com.gencard.mobile.dkr.SemanticEnricher
 import com.gencard.mobile.dkr.StructureAnalyzer
+import com.gencard.mobile.graphrag.Embedder
 import com.gencard.mobile.graphrag.GraphRag
+import com.gencard.mobile.graphrag.GraphStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -41,10 +43,12 @@ import java.io.File
  * Study-cards job — the GraphRAG ⇄ SLM pipeline, 100% on-device:
  *
  *   1. document text (PDF text layer → or PP-OCRv4 OCR → or a picked .txt)
- *   2. GraphRag.indexDocument: chunk → MiniLM embed → SLM entity/relation
- *      extraction → knowledge graph (SQLite) → communities + summaries
- *   3. per card: GraphRag.retrieve(topic) → pack ≤1.9k chars of cited
- *      context → Qwen2.5-1.5B writes one web-compatible card as JSON
+ *   2. GraphRag.indexDocument: chunk → MiniLM embed → DETERMINISTIC
+ *      entity/relation extraction (no SLM — the index builds in seconds) →
+ *      knowledge graph (SQLite) → communities + summaries
+ *   3. per card: ONE embedder load, then GraphRag.retrieveWithVector(topic)
+ *      → pack ≤1.9k chars of cited context → Qwen2.5-1.5B writes one
+ *      web-compatible card as JSON
  *   4. outputs: cards .json (GenCard web-compatible), a printable HTML study
  *      sheet rendered to PNG, and a PDF
  */
@@ -105,17 +109,25 @@ class CardsJobWorker(ctx: Context, params: WorkerParameters) :
             }
 
             // ── 3. generate cards with the SLM over retrieved context ──────
+            // ONE embedder load amortised over every card topic (the old path
+            // paid one ONNX session load + query embedding lifecycle per card).
             val cards = mutableListOf<CardSanitizer.Card>()
             val triedTopics = seededTopics(topic, text, dkr, nCards)
-            for (i in 0 until nCards) {
-                Notifications.progress(ctx, Notifications.CH_JOBS, Notifications.ID_CARDS,
-                    "Generating study cards", "card ${i + 1}/$nCards — retrieving + writing…")
-                val t = triedTopics[i % triedTopics.size]
-                val packed = GraphRag.retrieve(ctx, docId, t)
-                val card = generateCard(t, packed.context, i)
-                if (card != null && cards.none { it.title.equals(card.title, true) }) {
-                    cards.add(card)
+            Embedder.ensure(ctx)
+            val store = GraphStore(ctx)
+            try {
+                for (i in 0 until nCards) {
+                    Notifications.progress(ctx, Notifications.CH_JOBS, Notifications.ID_CARDS,
+                        "Generating study cards", "card ${i + 1}/$nCards — retrieving + writing…")
+                    val t = triedTopics[i % triedTopics.size]
+                    val packed = GraphRag.retrieveWithVector(store, docId, Embedder.embedOne(t))
+                    val card = generateCard(t, packed.context, i)
+                    if (card != null && cards.none { it.title.equals(card.title, true) }) {
+                        cards.add(card)
+                    }
                 }
+            } finally {
+                Embedder.release("cards retrieval done")
             }
             if (cards.isEmpty()) throw IllegalStateException(
                 "The SLM could not produce usable cards — try a more specific topic."

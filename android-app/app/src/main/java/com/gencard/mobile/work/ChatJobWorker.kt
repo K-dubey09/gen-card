@@ -39,8 +39,9 @@ import java.io.File
  *   2. attachment? → ChatIngest: intelligent parse (direct text / DOCX+media /
  *      PDF text layer + OCR chain / image OCR chain), embedded images OCR'd
  *      and saved as PNGs, DKR built
- *   3. parsed text → MiniLM embeddings → GraphRAG knowledge graph (chunks,
- *      entities, relations, communities) — persisted across turns
+ *   3. parsed text → MiniLM embeddings + DETERMINISTIC graph build (no SLM,
+ *      ~seconds) → GraphRAG knowledge graph (chunks, entities, relations,
+ *      communities) — persisted across turns, indexed once per document
  *   4. GraphRag.retrieveAcross(query) → cited context pack
  *   5. Qwen2.5-1.5B answers with the TAG PROTOCOL (ChatML system prompt)
  *   6. ChatTags.parseReply → cards rendered natively in the chat, poster
@@ -131,12 +132,12 @@ class ChatJobWorker(ctx: Context, params: WorkerParameters) :
                     )
                 }
 
-                // index into GraphRAG (MiniLM + SLM extraction) — needs both models
+                // index into GraphRAG (MiniLM + deterministic extraction, SLM-free) — needs the embedder
                 var indexed = false
                 if (ModelCatalog.isComplete(ctx, ModelCatalog.EMBEDDER)) {
                     Notifications.progress(ctx, Notifications.CH_JOBS, Notifications.ID_CARDS,
-                        "Chat", "Embedding + knowledge graph…")
-                    updateStage(ctx, convId, pendingMsgId, "Indexing into GraphRAG…")
+                        "Chat", "Building knowledge graph…")
+                    updateStage(ctx, convId, pendingMsgId, "Indexing into GraphRAG (fast, no SLM)…")
                     try {
                         GraphRag.indexDocument(
                             ctx = ctx,

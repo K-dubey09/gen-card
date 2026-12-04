@@ -1,32 +1,33 @@
 package com.gencard.mobile.graphrag
 
-import com.gencard.mobile.LlmEngine
-
 /**
  * Community detection over the extracted knowledge graph — the GraphRAG
  * "global" layer (à la Microsoft GraphRAG's community summaries, sized for a
  * phone).
  *
- * Algorithm: deterministic **label propagation** (LPA) on the undirected
+ * Detection: deterministic **label propagation** (LPA) on the undirected
  * relation graph — O(edges × iterations), no external native deps (Leiden/
  * Louvain would need modularity optimisation + JNI; LPA gives comparable
  * clusters for the small graphs a document produces, typically 30-300 nodes).
- * Each community is then summarised by the SLM into 2-3 sentences; the
- * summaries are what makes GLOBAL questions answerable ("what are the main
- * themes of this PDF?") without reading every chunk.
+ *
+ * Summaries: **deterministic templates** — no SLM. Each theme is rendered
+ * from its highest-frequency member entities plus its strongest internal
+ * relation edges ("Theme: A, B, C. Links: A --is--> B"). The old build spent
+ * a Qwen call per summary batch (10-30 s on a phone); these templates cost
+ * microseconds, never hallucinate, and keep GLOBAL questions ("what are the
+ * main themes of this PDF?") answerable from the stored graph alone.
  */
 object CommunityBuilder {
 
     data class Community(val members: MutableList<Long>)
 
     fun detect(
-        entities: List<GraphStore.EntityRow>,
-        relations: List<GraphStore.RelationRow>,
+        entities: List<GraphRows.EntityRow>,
+        relations: List<GraphRows.RelationRow>,
         maxIterations: Int = 8,
         minCommunitySize: Int = 2
     ): List<Community> {
         if (entities.isEmpty()) return emptyList()
-        val byName = entities.associateBy { it.name.lowercase() }
         val idOf = HashMap<String, Long>()      // lower(name) → entity id
         val adj = HashMap<Long, MutableMap<Long, Int>>()
         entities.forEach { idOf[it.name.lowercase()] = it.id }
@@ -78,85 +79,32 @@ object CommunityBuilder {
     }
 
     /**
-     * SLM summary for one community (2-3 sentences, ≤ 260 chars).
-     * Kept as the deterministic-safe fallback used by [summarizeAll].
-     */
-    fun summarize(members: List<GraphStore.EntityRow>, relations: List<GraphStore.RelationRow>): String {
-        val user = communityPrompt(members, relations)
-        return try {
-            LlmEngine.chat("You compress study notes. Be factual, use only given facts.", user, temperature = 0.3f)
-                .replace(Regex("\\s+"), " ").trim().take(600)
-        } catch (t: Throwable) {
-            fallbackSummary(members)
-        }
-    }
-
-    /**
-     * ONE SLM call for ALL communities — the old path spent one call per
-     * community (up to 8 extra model calls per indexed document). Each theme
-     * becomes one short sentence; any theme the model fails to answer falls
-     * back to its member-name list, so the output always aligns with the
-     * input order (communities[i] → summaries[i]).
+     * Deterministic theme summaries — ONE string per community, aligned with
+     * the input order (communities[i] → summaries[i]). Rendered from the
+     * community's top-frequency members + strongest internal edges; ≤ 260
+     * chars; identical input → identical output (index reuse stays a pure
+     * hash match, and every model reading the stored graph sees the same
+     * themes).
      */
     fun summarizeAll(
-        communities: List<List<GraphStore.EntityRow>>,
-        relations: List<GraphStore.RelationRow>,
+        communities: List<List<GraphRows.EntityRow>>,
+        relations: List<GraphRows.RelationRow>,
         maxThemes: Int = 8
     ): List<String> {
         if (communities.isEmpty()) return emptyList()
-        val themes = communities.take(maxThemes)
-        val body = themes.mapIndexed { i, members ->
-            val names = members.take(10).joinToString(", ") { it.name }
-            val relLines = relations
-                .filter { r ->
-                    members.any { it.name.equals(r.headName, true) } &&
-                        members.any { it.name.equals(r.tailName, true) }
+        return communities.take(maxThemes).map { members ->
+            val names = members.sortedByDescending { it.freq }
+                .take(6)
+                .joinToString(", ") { it.name }
+            val memberNames = members.map { it.name.lowercase() }.toSet()
+            val links = relations
+                .filter {
+                    it.headName.lowercase() in memberNames && it.tailName.lowercase() in memberNames
                 }
-                .take(4)
+                .sortedByDescending { it.weight }
+                .take(3)
                 .joinToString("; ") { "${it.headName} --${it.rel}--> ${it.tailName}" }
-            "[${i + 1}] Entities: $names" + if (relLines.isNotBlank()) "\nRelations: $relLines" else ""
-        }.joinToString("\n\n")
-        val user = "A document was clustered into ${themes.size} THEMES (groups of concepts).\n" +
-            "For each theme write ONE sentence (≤ 18 words) about what that theme covers, " +
-            "using only the given facts.\n" +
-            "Return JSON exactly: {\"themes\":[\"…\",\"…\"]} with ${themes.size} strings, in order.\n\n" +
-            "THEMES:\n$body"
-        val out = MutableList(themes.size) { i -> fallbackSummary(themes[i]) }
-        try {
-            val raw = LlmEngine.chat(
-                "You compress study notes. Be factual, use only given facts. Output ONLY JSON.",
-                user, temperature = 0.3f
-            )
-            val json = ExtractionJson.firstJsonObject(raw)
-            val arr = json?.optJSONArray("themes")
-            if (arr != null) {
-                for (i in 0 until minOf(arr.length(), themes.size)) {
-                    val s = arr.optString(i, "").trim()
-                    if (s.isNotBlank()) out[i] = s.replace(Regex("\\s+"), " ").take(260)
-                }
-            }
-        } catch (_: Throwable) {
-            // deterministic fallbacks already in place
+            ("Theme: $names" + if (links.isNotBlank()) ". Links: $links" else "").take(260)
         }
-        return out
     }
-
-    private fun communityPrompt(members: List<GraphStore.EntityRow>, relations: List<GraphStore.RelationRow>): String {
-        val names = members.take(12).joinToString(", ") { it.name }
-        val relLines = relations
-            .filter { r ->
-                members.any { it.name.equals(r.headName, true) } &&
-                    members.any { it.name.equals(r.tailName, true) }
-            }
-            .take(10)
-            .joinToString("\n") { "- ${it.headName} --${it.rel}--> ${it.tailName}: ${it.desc}" }
-        return "Facts extracted from one document:\n" +
-            "Entities: $names\n" +
-            (if (relLines.isNotBlank()) "Relations:\n$relLines\n" else "") +
-            "\nIn 2-3 plain sentences (max 60 words), describe what this group of concepts is about. " +
-            "Output only the description."
-    }
-
-    private fun fallbackSummary(members: List<GraphStore.EntityRow>): String =
-        members.take(12).joinToString(", ") { it.name }.take(200)
 }

@@ -18,6 +18,9 @@ import android.database.sqlite.SQLiteOpenHelper
  *   community_members
  *
  * Everything is pure local storage — closed app / reboot never erases it.
+ *
+ * The row types ([EntityRow], [RelationRow], [ChunkRow], [CommunityRow]) and
+ * [stableHash] live in [GraphRows] (pure JVM, testable without Android).
  */
 class GraphStore(context: Context) : SQLiteOpenHelper(
     context, dbPath(context), null, DB_VERSION
@@ -32,33 +35,10 @@ class GraphStore(context: Context) : SQLiteOpenHelper(
             return java.io.File(dir, "gencard-graph.db").absolutePath
         }
 
-        fun stableHash(text: String): String {
-            // FNV-1a 64-bit → hex (cheap content fingerprint for index reuse)
-            var h = -0x340d631b7bdddcdbL
-            for (i in text.indices) {
-                h = h xor text[i].code.toLong()
-                h *= 0x100000001b3L
-            }
-            return java.lang.Long.toHexString(h)
-        }
+        fun stableHash(text: String): String = GraphRows.stableHash(text)
     }
 
-    data class EntityRow(
-        val id: Long, val name: String, val type: String, val desc: String,
-        val freq: Int, val vec: FloatArray?
-    )
-
-    data class RelationRow(
-        val id: Long, val headId: Long, val headName: String,
-        val tailId: Long, val tailName: String,
-        val rel: String, val desc: String, val weight: Int, val page: Int
-    )
-
-    data class ChunkRow(
-        val id: Long, val page: Int, val ord: Int, val text: String, val vec: FloatArray?
-    )
-
-    data class CommunityRow(val id: Long, val size: Int, val summary: String)
+    // (row data classes moved to GraphRows.kt — pure JVM, shared by tests)
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -177,8 +157,8 @@ class GraphStore(context: Context) : SQLiteOpenHelper(
         return writableDatabase.insert("chunks", null, cv)
     }
 
-    fun chunksFor(docId: Long): List<ChunkRow> {
-        val out = mutableListOf<ChunkRow>()
+    fun chunksFor(docId: Long): List<GraphRows.ChunkRow> {
+        val out = mutableListOf<GraphRows.ChunkRow>()
         readableDatabase.rawQuery(
             "SELECT id, page, ord, text, vec FROM chunks WHERE doc_id=? ORDER BY page, ord",
             arrayOf(docId.toString())
@@ -186,7 +166,7 @@ class GraphStore(context: Context) : SQLiteOpenHelper(
             while (c.moveToNext()) {
                 val blob = c.getBlob(4)
                 out.add(
-                    ChunkRow(c.getLong(0), c.getInt(1), c.getInt(2), c.getString(3),
+                    GraphRows.ChunkRow(c.getLong(0), c.getInt(1), c.getInt(2), c.getString(3),
                         blob?.let { Embedder.fromBlob(it) })
                 )
             }
@@ -197,14 +177,14 @@ class GraphStore(context: Context) : SQLiteOpenHelper(
     // ── entities ───────────────────────────────────────────────────────────
 
     /** Find by case-insensitive name within the doc — used to dedupe/merge. */
-    fun entityByName(docId: Long, name: String): EntityRow? {
+    fun entityByName(docId: Long, name: String): GraphRows.EntityRow? {
         readableDatabase.rawQuery(
             "SELECT id, name, type, desc, freq, vec FROM entities WHERE doc_id=? AND lower(name)=lower(?) LIMIT 1",
             arrayOf(docId.toString(), name)
         ).use { c ->
             if (c.moveToFirst()) {
                 val blob = c.getBlob(5)
-                return EntityRow(
+                return GraphRows.EntityRow(
                     c.getLong(0), c.getString(1), c.getString(2) ?: "concept",
                     c.getString(3) ?: "", c.getInt(4), blob?.let { Embedder.fromBlob(it) }
                 )
@@ -233,8 +213,8 @@ class GraphStore(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun entitiesFor(docId: Long): List<EntityRow> {
-        val out = mutableListOf<EntityRow>()
+    fun entitiesFor(docId: Long): List<GraphRows.EntityRow> {
+        val out = mutableListOf<GraphRows.EntityRow>()
         readableDatabase.rawQuery(
             "SELECT id, name, type, desc, freq, vec FROM entities WHERE doc_id=? ORDER BY freq DESC",
             arrayOf(docId.toString())
@@ -242,7 +222,7 @@ class GraphStore(context: Context) : SQLiteOpenHelper(
             while (c.moveToNext()) {
                 val blob = c.getBlob(5)
                 out.add(
-                    EntityRow(
+                    GraphRows.EntityRow(
                         c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "concept",
                         c.getString(3) ?: "", c.getInt(4), blob?.let { Embedder.fromBlob(it) }
                     )
@@ -277,8 +257,8 @@ class GraphStore(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun relationsFor(docId: Long): List<RelationRow> {
-        val out = mutableListOf<RelationRow>()
+    fun relationsFor(docId: Long): List<GraphRows.RelationRow> {
+        val out = mutableListOf<GraphRows.RelationRow>()
         readableDatabase.rawQuery(
             "SELECT r.id, r.head_id, h.name, r.tail_id, t.name, r.rel, r.desc, r.weight, r.page " +
                 "FROM relations r JOIN entities h ON h.id=r.head_id " +
@@ -287,7 +267,7 @@ class GraphStore(context: Context) : SQLiteOpenHelper(
         ).use { c ->
             while (c.moveToNext()) {
                 out.add(
-                    RelationRow(
+                    GraphRows.RelationRow(
                         c.getLong(0), c.getLong(1), c.getString(2) ?: "",
                         c.getLong(3), c.getString(4) ?: "",
                         c.getString(5) ?: "related to", c.getString(6) ?: "",
@@ -345,21 +325,21 @@ class GraphStore(context: Context) : SQLiteOpenHelper(
         return id
     }
 
-    fun communitiesFor(docId: Long): List<CommunityRow> {
-        val out = mutableListOf<CommunityRow>()
+    fun communitiesFor(docId: Long): List<GraphRows.CommunityRow> {
+        val out = mutableListOf<GraphRows.CommunityRow>()
         readableDatabase.rawQuery(
             "SELECT id, size, summary FROM communities WHERE doc_id=? ORDER BY size DESC",
             arrayOf(docId.toString())
         ).use { c ->
             while (c.moveToNext()) {
-                out.add(CommunityRow(c.getLong(0), c.getInt(1), c.getString(2) ?: ""))
+                out.add(GraphRows.CommunityRow(c.getLong(0), c.getInt(1), c.getString(2) ?: ""))
             }
         }
         return out
     }
 
-    fun communityMembers(communityId: Long): List<EntityRow> {
-        val out = mutableListOf<EntityRow>()
+    fun communityMembers(communityId: Long): List<GraphRows.EntityRow> {
+        val out = mutableListOf<GraphRows.EntityRow>()
         readableDatabase.rawQuery(
             "SELECT e.id, e.name, e.type, e.desc, e.freq, e.vec FROM community_members m " +
                 "JOIN entities e ON e.id=m.entity_id WHERE m.community_id=? ORDER BY e.freq DESC",
@@ -368,7 +348,7 @@ class GraphStore(context: Context) : SQLiteOpenHelper(
             while (c.moveToNext()) {
                 val blob = c.getBlob(5)
                 out.add(
-                    EntityRow(
+                    GraphRows.EntityRow(
                         c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "concept",
                         c.getString(3) ?: "", c.getInt(4), blob?.let { Embedder.fromBlob(it) }
                     )

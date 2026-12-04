@@ -10,9 +10,10 @@ A fully **local** Android app for the GenCard project:
   **TrOCR-base-handwritten int8** (~340 MB, handwriting — optional download),
   or **Tesseract LSTM packs** (20 languages).
 * **Cards** — new: turns a long PDF into **study cards** with on-device
-  **GraphRAG** (MiniLM embeddings + a SQLite knowledge graph + community
-  summaries) written by the local **Qwen2.5-1.5B-Instruct** SLM. See
-  [`../docs/GRAPHRAG.md`](../docs/GRAPHRAG.md).
+  **GraphRAG** (MiniLM embeddings + a SQLite knowledge graph + deterministic
+  template community summaries). The GRAPH is built without any SLM
+  (deterministic extractor, ~seconds); the **Qwen2.5-1.5B-Instruct** SLM is
+  used only to WRITE the cards. See [`../docs/GRAPHRAG.md`](../docs/GRAPHRAG.md).
 * **Background** — every job runs as a WorkManager foreground-service job:
   it keeps running and saves results even if you close the app.
 * **History** — past jobs and their saved files (PNG / PDF / TXT / JSON) are
@@ -30,7 +31,7 @@ no API keys, no telemetry.
 | PP-OCRv4 det+rec+cls + charset | printed-text OCR (default engine) | ~16.2 MB | scanned-page reading, Cards from scans |
 | TrOCR-base-handwritten int8 | handwriting OCR (optional, never auto-downloaded) | ~340 MB | handwritten notes |
 | all-MiniLM-L6-v2 int8 | 384-d sentence embeddings (the GraphRAG "vector db" math) | ~23.7 MB | Cards (indexing) |
-| Qwen2.5-1.5B-Instruct q8 `.task` | the ~1.5B SLM: graph extraction, summaries, card writing | ~1.5 GB | Cards |
+| Qwen2.5-1.5B-Instruct q8 `.task` | the ~1.5B SLM: card writing + chat answers (NOT graph building — indexing is SLM-free) | ~1.5 GB | Cards, Chat |
 | Tesseract language packs | extra printed languages | ~1-15 MB each | optional |
 
 All of them follow the same local-storage lifecycle described below — one-time
@@ -75,7 +76,7 @@ usage afterwards).
 | --- | --- |
 | **Create** | Paste HTML/JSON or pick a `.html`/`.json` file → render PNG and/or PDF at 720/1080/1240 px width. |
 | **Read** | Pick a PDF or image → extract text. Pages with a digital text layer use it; the rest go through the OCR engine you picked: **PP-OCRv4** (printed), **TrOCR** (handwriting) or **Tesseract** (language packs). Result shown live + saved as `.txt` **and** as a Document Knowledge Representation (`.json`) — see below. |
-| **Cards** | Pick a PDF/TXT/image (+ optional topic, 4-12 cards) → **DKR** (structure + context reconstruction) → GraphRAG index (structure-aware chunks → embed → SLM entity/relation extraction → communities) → one SLM call per card over ≤1.9k chars of cited context → **cards `.json`** (GenCard-web compatible) + printable study sheet as PNG + PDF. |
+| **Cards** | Pick a PDF/TXT/image (+ optional topic, 4-12 cards) → **DKR** (structure + context reconstruction) → GraphRAG index (structure-aware chunks → embed → deterministic entity/relation extraction, NO SLM → communities) → one SLM call per card over ≤1.9k chars of cited context → **cards `.json`** (GenCard-web compatible) + printable study sheet as PNG + PDF. |
 | **Models** | Every model as a stable card with Download / Pause / Cancel / Resume / Repair / Delete, a **serial download queue** (one at a time, rest show "Queued ⏳"), live percentage progress, and per-model language-pack sections. Packs shared by several features sit in the **Common** card below the AI models. |
 | **History** | All background jobs with their output files; `Open PNG/PDF/TXT/JSON` buttons. |
 

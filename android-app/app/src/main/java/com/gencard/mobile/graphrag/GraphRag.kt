@@ -2,13 +2,26 @@ package com.gencard.mobile.graphrag
 
 import android.content.Context
 import android.util.Log
-import com.gencard.mobile.LlmEngine
 
 /**
  * GraphRAG — retrieval-augmented generation over a KNOWLEDGE GRAPH, not just
  * a pile of chunk vectors (that plain "vector RAG" is strictly weaker here:
  * it retrieves page fragments, GraphRAG retrieves *concepts, how they connect
  * and what the document is about as a whole*).
+ *
+ * TWO REUSE GUARANTEES
+ *  1. Index ONCE: a document is fingerprinted (name + text hash); re-sending
+ *     the same document reuses the stored graph in O(1) — no pipeline re-run.
+ *  2. Stored graph = shared memory: chunks, entities, relations, communities
+ *     and their embeddings live in one SQLite store that EVERY model and
+ *     worker reads (Chat retrieval, Cards per-topic packs, future engines)
+ *     — nothing queries or rebuilds the graph again per consumer.
+ *
+ * INDEXING IS SLM-FREE: [LightExtractor] (deterministic linguistics) builds
+ * entities/relations in milliseconds; only MiniLM embeddings run (int8 ONNX,
+ * seconds). The 1.5B SLM is used exclusively to ANSWER (chat replies, cards)
+ * — never to build the graph. A full 48-chunk index builds in ~2-5 s on a
+ * phone (was 5-28 min with per-chunk SLM extraction).
  *
  * Two retrieval modes (both fully local):
  *
@@ -28,19 +41,18 @@ object GraphRag {
 
     data class Packed(
         val context: String,
-        val entities: List<GraphStore.EntityRow>,
-        val relations: List<GraphStore.RelationRow>,
-        val chunks: List<GraphStore.ChunkRow>,
+        val entities: List<GraphRows.EntityRow>,
+        val relations: List<GraphRows.RelationRow>,
+        val chunks: List<GraphRows.ChunkRow>,
         val communitySummaries: List<String>
     )
 
     /**
-     * Index a document end-to-end:
-     * chunk → embed chunks (one batched MiniLM run) → BATCHED SLM
-     * entity/relation extraction (2 chunks per call) →
-     * graph merge (dedupe entities, ONE batched concept-embedding run) →
-     * link chunks → community detection → ONE SLM call for all community
-     * summaries.
+     * Index a document end-to-end (FAST path — no SLM):
+     * chunk → embed chunks (one batched MiniLM run) → deterministic
+     * entity/relation extraction → graph merge (dedupe entities, ONE batched
+     * concept-embedding run) → link chunks → community detection →
+     * deterministic theme summaries.
      *
      * @param dkr optional Document Knowledge Representation — when present,
      *             chunks come from reconstructed elements with section
@@ -57,10 +69,10 @@ object GraphRag {
         onProgress: (stage: String, done: Int, total: Int) -> Unit
     ): Long {
         val store = GraphStore(ctx)
-        val hash = GraphStore.stableHash(fullText)
+        val hash = GraphRows.stableHash(fullText)
         val existing = store.findDoc(docName, hash)
         if (existing != null) {
-            onProgress("index exists — reusing", 1, 1)
+            onProgress("index exists — reusing stored graph", 1, 1)
             return existing
         }
 
@@ -83,13 +95,10 @@ object GraphRag {
             store.insertChunk(docId, c.page, c.ord, c.text, chunkVecs[i])
         }
 
-        // 2) SLM extraction — BATCHED (2 chunks / call instead of 1 call per
-        //    chunk): a 41-chunk document goes from ~41 model calls to ~21,
-        //    with shorter bounded answers. Progress counts batches.
-        LlmEngine.ensure(ctx)
-        val extractions = EntityExtractor.extractBatch(chunks.map { it.text }) { done, total ->
-            onProgress("extracting concepts (SLM)", done, total)
-        }
+        // 2) deterministic entity/relation extraction — NO SLM, milliseconds
+        //    (the old build made ~21 sequential Qwen calls here: minutes).
+        onProgress("extracting concepts (fast)", 0, 1)
+        val extractions = LightExtractor.extractBatch(chunks.map { it.text })
 
         // 3) merge entities across chunks (dedupe by name) — NO embedding in
         //    this pass; new concepts are collected first and embedded in ONE
@@ -153,14 +162,14 @@ object GraphRag {
             }
         }
 
-        // 6) communities + ONE SLM call for all theme summaries (the old
-        //    path spent one call per community — up to 8 extra calls).
+        // 6) communities + deterministic theme summaries (the old path spent
+        //    SLM calls here too — now microseconds, still fully queryable).
         onProgress("building communities", 0, 1)
         val entities = store.entitiesFor(docId)
         val relations = store.relationsFor(docId)
         val communities = CommunityBuilder.detect(entities, relations)
         val maxSummaries = 8
-        onProgress("summarizing themes (SLM)", 1, 1)
+        onProgress("summarizing themes", 1, 1)
         val summaries = CommunityBuilder.summarizeAll(
             communities.map { comm -> entities.filter { it.id in comm.members } },
             relations, maxThemes = maxSummaries
@@ -177,12 +186,16 @@ object GraphRag {
         }
 
         Embedder.release("index built")
-        LlmEngine.release("index built")
-        Log.i(TAG, "indexed '$docName': ${chunks.size} chunks, ${entities.size} entities, ${relations.size} relations")
+        Log.i(TAG, "indexed '$docName' (fast, SLM-free): ${chunks.size} chunks, ${entities.size} entities, ${relations.size} relations")
         return docId
     }
 
-    /** Entity-centric local search + community context for the same query. */
+    /**
+     * Entity-centric local search + community context for the same query.
+     * Self-contained lifecycle: loads the embedder, embeds the query, ranks,
+     * releases. (For batched callers that query many times per load, use
+     * [retrieveWithVector] instead.)
+     */
     fun retrieve(
         ctx: Context,
         docId: Long,
@@ -191,7 +204,28 @@ object GraphRag {
     ): Packed {
         val store = GraphStore(ctx)
         Embedder.ensure(ctx)
-        val qvec = Embedder.embedOne(query)
+        try {
+            val qvec = Embedder.embedOne(query)
+            return retrieveWithVector(store, docId, qvec, contextBudgetChars)
+        } finally {
+            Embedder.release("single-doc retrieval done")
+        }
+    }
+
+    /**
+     * Retrieval with a PRE-COMPUTED query vector — the caller owns the
+     * Embedder lifecycle (ensure before, release after). This is the form
+     * every multi-query consumer uses (cross-doc chat, card topics): ONE
+     * embedder load amortised over N retrievals instead of one load per
+     * query.
+     */
+    fun retrieveWithVector(
+        store: GraphStore,
+        docId: Long,
+        queryVec: FloatArray,
+        contextBudgetChars: Int = 1900
+    ): Packed {
+        val qvec = queryVec
 
         val entities = store.entitiesFor(docId)
         val relations = store.relationsFor(docId)
@@ -237,8 +271,6 @@ object GraphRag {
             c to best
         }.sortedByDescending { it.second }.take(3).map { it.first }
 
-        Embedder.release("retrieval done")
-
         return Packed(
             context = packContext(seeds, relations.filter { it.headId in allEntityIds && it.tailId in allEntityIds },
                 topChunks, commScore, contextBudgetChars),
@@ -250,10 +282,12 @@ object GraphRag {
     }
 
     /**
-     * Retrieval across ALL indexed documents — the chat's memory. Every doc
-     * gets a normal [retrieve]; the per-doc packs are then re-ranked by their
-     * best chunk/entity cosine and merged under one budget, each section
-     * prefixed with the document it came from so the SLM can cite it.
+     * Retrieval across ALL indexed documents — the chat's memory. ONE
+     * embedder load + ONE query embedding total (the old path re-loaded the
+     * session and re-embedded the query per document); every doc gets a
+     * [retrieveWithVector], the per-doc packs are re-ranked by their best
+     * chunk/entity cosine and merged under one budget, each section prefixed
+     * with the document it came from so the SLM can cite it.
      */
     fun retrieveAcross(
         ctx: Context,
@@ -265,13 +299,18 @@ object GraphRag {
         if (docIds.isEmpty()) return null
 
         Embedder.ensure(ctx)
-        val qvec = Embedder.embedOne(query)
+        val qvec = try {
+            Embedder.embedOne(query)
+        } catch (t: Throwable) {
+            Embedder.release("cross-doc retrieval failed")
+            throw t
+        }
 
         data class Scored(val docId: Long, val docName: String, val packed: Packed, val best: Float)
 
         val scored = ArrayList<Scored>()
         for (docId in docIds.take(12)) {
-            val packed = retrieve(ctx, docId, query, contextBudgetChars = Int.MAX_VALUE)
+            val packed = retrieveWithVector(store, docId, qvec, contextBudgetChars = Int.MAX_VALUE)
             val name = store.docName(docId) ?: "document #" + docId
             val bestChunk = packed.chunks.maxOfOrNull { c ->
                 c.vec?.let { Embedder.cosine(qvec, it) } ?: -1f
@@ -291,9 +330,9 @@ object GraphRag {
         val sb = StringBuilder()
         var used = 0
         var first = true
-        var topEntities = listOf<GraphStore.EntityRow>()
-        var topRelations = listOf<GraphStore.RelationRow>()
-        var topChunks = listOf<GraphStore.ChunkRow>()
+        var topEntities = listOf<GraphRows.EntityRow>()
+        var topRelations = listOf<GraphRows.RelationRow>()
+        var topChunks = listOf<GraphRows.ChunkRow>()
         var topCommunities = listOf<String>()
 
         for (s in scored) {
@@ -326,10 +365,10 @@ object GraphRag {
 
     /** Deterministic, budgeted, citation-aware context assembly. */
     private fun packContext(
-        entities: List<GraphStore.EntityRow>,
-        relations: List<GraphStore.RelationRow>,
-        chunks: List<GraphStore.ChunkRow>,
-        communities: List<GraphStore.CommunityRow>,
+        entities: List<GraphRows.EntityRow>,
+        relations: List<GraphRows.RelationRow>,
+        chunks: List<GraphRows.ChunkRow>,
+        communities: List<GraphRows.CommunityRow>,
         budget: Int
     ): String {
         val sb = StringBuilder()

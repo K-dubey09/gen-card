@@ -25,9 +25,11 @@ object ModelCatalog {
      *  - The SLM ships q8 — Qwen2.5-1.5B-Instruct has NO official q4 LiteRT
      *    build upstream (the litert-community repo publishes f32 and q8 only),
      *    and unverified third-party re-quantizations are refused. The latency
-     *    win on-device therefore comes from FEWER + SHORTER SLM calls
-     *    (batched extraction in [com.gencard.mobile.graphrag.EntityExtractor]),
-     *    not from a riskier q4 blob.
+     *    budget is kept sane by ARCHITECTURE, not by a riskier q4 blob: the
+     *    GraphRAG graph is built by the deterministic SLM-free extractor in
+     *    [com.gencard.mobile.graphrag.LightExtractor] (milliseconds), so the
+     *    1.5B model is loaded only to ANSWER (chat replies / cards), once
+     *    per turn, with retrieval already done.
      *  - Sub-int8 embeddings (a hypothetical q4 MiniLM) would measurably hurt
      *    retrieval quality for ~0 MB saved — intentionally not used.
      */
@@ -140,8 +142,10 @@ object ModelCatalog {
         kind = Kind.LLM,
         label = "Qwen2.5-1.5B-Instruct (SLM)",
         dirName = "llm",
-        note = "The local small language model (~1.5B params, q8, LiteRT .task): extracts " +
-            "entities/relations for GraphRAG, writes community summaries and generates cards.",
+        note = "The local small language model (~1.5B params, q8, LiteRT .task): answers " +
+            "chat turns and writes study cards. NOT used to build GraphRAG — the " +
+            "knowledge graph is constructed by the built-in deterministic extractor, " +
+            "so indexing never loads this model.",
         langs = listOf(
             IncludedLang("100+ languages", "included — multilingual tokenizer bundled " +
                 "(English, Hindi, Bengali, Chinese, Arabic, European languages…)")
