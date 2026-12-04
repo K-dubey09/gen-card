@@ -262,6 +262,7 @@ class ChatJobWorker(ctx: Context, params: WorkerParameters) :
                 val renderJobs = mutableListOf<Job>()
                 val renderGate = Semaphore(2)        // max 2 poster renders at once
                 var lastPersist = 0L
+                var openKind = ""                    // kind of the tag currently open
 
                 /** Durable snapshot of the in-flight reply (atomic save). */
                 fun runSnapshotSync(done: Boolean) {
@@ -344,13 +345,16 @@ class ChatJobWorker(ctx: Context, params: WorkerParameters) :
                             synchronized(segLock) {
                                 finalSegs.add(ChatModels.ReplySegment(t = "pending", kind = ev.kind))
                             }
+                            openKind = ev.kind
                             ChatStreamBus.publish(
                                 ChatStreamBus.Ev.TagOpen(convId, genMsgId, ev.id, ev.kind)
                             )
                         }
                         is StreamHarness.Event.TagChunk -> {
                             ChatStreamBus.publish(
-                                ChatStreamBus.Ev.TagChunk(convId, genMsgId, ev.id, ev.chars)
+                                ChatStreamBus.Ev.TagChunk(
+                                    convId, genMsgId, ev.id, openKind, ev.chars
+                                )
                             )
                         }
                         is StreamHarness.Event.TagEnd -> handleTagEnd(

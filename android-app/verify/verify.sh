@@ -52,11 +52,18 @@ while IFS= read -r f; do
   FILES+=("$f")
 done < <(find "$APP" -name '*.kt' | sort)
 
-OUT=$("$KOTLINC" $(find "$HERE/stubs" -name '*.kt') "${FILES[@]}" \
+OUT=$("$KOTLINC" -J-Xmx3g $(find "$HERE/stubs" -name '*.kt') "${FILES[@]}" \
       -cp "$CP" -d "$CACHE/app-verify.jar" 2>&1)
+KEXIT=$?
 if echo "$OUT" | grep -q "error: "; then
   echo "$OUT" | grep "error: " | head -40
   echo "FULL-TREE COMPILE: FAILED"
+  FAILED=1
+elif [ "$KEXIT" -ne 0 ]; then
+  # compiler crashed (OOM/kill) without emitting Kotlin errors — NEVER treat
+  # an empty log as success
+  echo "$OUT" | tail -5
+  echo "FULL-TREE COMPILE: CRASHED (kotlinc exit $KEXIT, no error lines)"
   FAILED=1
 else
   echo "FULL-TREE COMPILE: OK ($(echo "$OUT" | grep -c 'warning' || true) warnings)"

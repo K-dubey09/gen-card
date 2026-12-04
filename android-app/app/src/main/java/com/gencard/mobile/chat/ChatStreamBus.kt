@@ -22,17 +22,39 @@ import kotlinx.coroutines.flow.MutableStateFlow
 object ChatStreamBus {
 
     sealed class Ev {
+        abstract val convId: String
+        abstract val msgId: Long
+
         /** Stage label for the in-progress bubble ("Streaming…"). */
-        data class Stage(val convId: String, val msgId: Long, val stage: String) : Ev()
+        data class Stage(
+            override val convId: String,
+            override val msgId: Long,
+            val stage: String
+        ) : Ev()
 
         /** Plain prose delta — append to the streaming text view. */
-        data class Token(val convId: String, val msgId: Long, val delta: String) : Ev()
+        data class Token(
+            override val convId: String,
+            override val msgId: Long,
+            val delta: String
+        ) : Ev()
 
         /** A card/poster tag started → placeholder chip in the bubble. */
-        data class TagOpen(val convId: String, val msgId: Long, val tagId: Int, val kind: String) : Ev()
+        data class TagOpen(
+            override val convId: String,
+            override val msgId: Long,
+            val tagId: Int,
+            val kind: String
+        ) : Ev()
 
         /** Chunking progress on a placeholder (chars buffered so far). */
-        data class TagChunk(val convId: String, val msgId: Long, val tagId: Int, val chars: Int) : Ev()
+        data class TagChunk(
+            override val convId: String,
+            override val msgId: Long,
+            val tagId: Int,
+            val kind: String,
+            val chars: Int
+        ) : Ev()
 
         /**
          * Tag body complete. [card] is set for card tags (render natively
@@ -41,15 +63,29 @@ object ChatStreamBus {
          * content is never dropped).
          */
         data class TagDone(
-            val convId: String, val msgId: Long, val tagId: Int, val kind: String,
-            val card: CardSanitizer.Card?, val spec: ChatTags.PosterSpec?, val failedBody: String?
+            override val convId: String,
+            override val msgId: Long,
+            val tagId: Int,
+            val kind: String,
+            val card: CardSanitizer.Card?,
+            val spec: ChatTags.PosterSpec?,
+            val failedBody: String?
         ) : Ev()
 
         /** Poster PNG ready on disk → replace the placeholder with the image. */
-        data class TagImage(val convId: String, val msgId: Long, val tagId: Int, val path: String) : Ev()
+        data class TagImage(
+            override val convId: String,
+            override val msgId: Long,
+            val tagId: Int,
+            val path: String
+        ) : Ev()
 
         /** Turn finished (normally or via Stop) → final reload. */
-        data class Finished(val convId: String, val msgId: Long, val cancelled: Boolean) : Ev()
+        data class Finished(
+            override val convId: String,
+            override val msgId: Long,
+            val cancelled: Boolean
+        ) : Ev()
     }
 
     /** Live events, delivered to whichever chat screen is open. */

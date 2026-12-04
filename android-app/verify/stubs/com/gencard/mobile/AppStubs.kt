@@ -24,6 +24,7 @@ object R {
         const val sp_chat_conv = 136
         const val btn_chat_attach = 137
         const val btn_chat_send = 138
+        const val btn_chat_stop = 157
         const val btn_chat_new = 139
         const val btn_chat_delete = 141
         const val chat_scroll = 156

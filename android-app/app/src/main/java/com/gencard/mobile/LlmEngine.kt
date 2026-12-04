@@ -207,7 +207,7 @@ object LlmEngine {
      * @param onDelta      called on the decoder thread with each new text delta
      * @param shouldCancel cooperative cancel probe (polled every batch)
      */
-    fun chatTurnStreaming(
+    suspend fun chatTurnStreaming(
         ctx: Context,
         convId: String,
         systemPrompt: String,

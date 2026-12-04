@@ -736,8 +736,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Selectable prose text inside an assistant bubble. */
-    private fun proseView(text: String): TextView = TextView(this).apply {
-        text = text
+    private fun proseView(prose: String): TextView = TextView(this).apply {
+        text = prose
         textSize = 14f
         setTextColor(ContextCompat.getColor(context, R.color.ink))
         setTextIsSelectable(true)
@@ -757,7 +757,6 @@ class MainActivity : AppCompatActivity() {
             setColor(0xFFF1F5F9.toInt())
             setStroke(dp(1), 0xFFCBD5E1.toInt())
         }
-        tag = kind
     }
 
     // ── LIVE STREAM EVENTS (worker → UI, token granularity) ─────────────
