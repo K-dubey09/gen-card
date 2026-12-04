@@ -37,111 +37,133 @@
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <!-- Tab 0: CHAT (offline SLM + files + GraphRAG) -->
-        <ScrollView
+        <!-- Tab 0: CHAT (offline SLM + files + GraphRAG).
+             Messages scroll in their own viewport; the composer stays FIXED
+             at the bottom — the old single-ScrollView layout pushed the
+             input box below every message, so typing meant scrolling first. -->
+        <LinearLayout
             android:id="@+id/tab_chat"
             android:layout_width="match_parent"
-            android:layout_height="match_parent">
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="16dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
-                        android:layout_height="wrap_content"
-                        android:text="Chat - offline 1.5B model"
-                        android:textSize="18sp"
-                        android:textStyle="bold"
-                        android:textColor="@color/ink" />
-
-                    <Spinner
-                        android:id="@+id/sp_chat_conv"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content" />
-
-                    <Button
-                        android:id="@+id/btn_chat_new"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="New" />
-
-                    <Button
-                        android:id="@+id/btn_chat_delete"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Delete" />
-                </LinearLayout>
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="4dp">
 
                 <TextView
-                    android:layout_width="match_parent"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:textSize="12sp"
-                    android:paddingTop="2dp"
-                    android:text="Everything runs on this phone: files are parsed by the right local OCR, indexed into GraphRAG, answered by Qwen2.5-1.5B. Nothing leaves the device." />
+                    android:text="Chat"
+                    android:textSize="16sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/ink" />
+
+                <Spinner
+                    android:id="@+id/sp_chat_conv"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginEnd="6dp" />
+
+                <Button
+                    android:id="@+id/btn_chat_new"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="New" />
+
+                <Button
+                    android:id="@+id/btn_chat_delete"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:text="Delete" />
+            </LinearLayout>
+
+            <ScrollView
+                android:id="@+id/chat_scroll"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:fillViewport="true">
 
                 <LinearLayout
                     android:id="@+id/ll_chat_messages"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:paddingTop="8dp" />
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp" />
+            </ScrollView>
 
-                <TextView
-                    android:id="@+id/tv_chat_doc"
-                    android:layout_width="match_parent"
+            <TextView
+                android:id="@+id/tv_chat_doc"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:textSize="11sp"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="No file attached" />
+
+            <EditText
+                android:id="@+id/et_chat"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_marginEnd="12dp"
+                android:layout_marginTop="4dp"
+                android:minLines="1"
+                android:maxLines="5"
+                android:gravity="top"
+                android:inputType="textMultiLine|textCapSentences"
+                android:background="#ffffff"
+                android:padding="10dp"
+                android:hint="Ask anything, or attach a file and ask about it" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="6dp">
+
+                <Button
+                    android:id="@+id/btn_chat_attach"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:textSize="12sp"
-                    android:text="No file attached" />
+                    android:text="Attach" />
 
-                <EditText
-                    android:id="@+id/et_chat"
-                    android:layout_width="match_parent"
+                <Button
+                    android:id="@+id/btn_chat_send"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
                     android:layout_height="wrap_content"
-                    android:minLines="2"
-                    android:gravity="top"
-                    android:inputType="textMultiLine|textCapSentences"
-                    android:background="#ffffff"
-                    android:padding="10dp"
-                    android:hint="Ask anything, or attach a file and ask about it" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:paddingTop="6dp">
-
-                    <Button
-                        android:id="@+id/btn_chat_attach"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Attach file" />
-
-                    <Button
-                        android:id="@+id/btn_chat_send"
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:text="Send (runs in background)" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tv_chat_status"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:textSize="12sp"
-                    android:paddingTop="4dp" />
+                    android:layout_marginStart="8dp"
+                    android:text="Send" />
             </LinearLayout>
-        </ScrollView>
+
+            <TextView
+                android:id="@+id/tv_chat_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingTop="2dp"
+                android:paddingBottom="8dp"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <!-- ── Tab 1: CREATE ─────────────────────────────────────────── -->
         <ScrollView

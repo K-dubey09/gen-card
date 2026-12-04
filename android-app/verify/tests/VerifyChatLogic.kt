@@ -4,6 +4,7 @@ import com.gencard.mobile.chat.ChatModels
 import com.gencard.mobile.chat.ChatTags
 import com.gencard.mobile.chat.DocxReader
 import com.gencard.mobile.chat.OcrRouter
+import com.gencard.mobile.graphrag.ExtractionJson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -374,6 +375,74 @@ fun main() {
         checkTrue("e2e poster html has the footer", html.contains("GenCard"))
         checkTrue("e2e poster html is self-contained (no external refs)",
             !html.contains("http://") && !html.contains("https://") && !html.contains("<img"))
+    }
+
+    // ══════════ 9. ExtractionJson — SLM extraction contracts (batched GraphRAG) ══════════
+    run {
+        // 9a. single clean JSON
+        val single = ExtractionJson.parseSingle(
+            "{\"entities\":[{\"name\":\"Photosynthesis\",\"type\":\"concept\",\"desc\":\"light to sugar\"}]," +
+                "\"relations\":[{\"head\":\"Photosynthesis\",\"relation\":\"needs\",\"tail\":\"Chlorophyll\",\"desc\":\"pigment\"}]}"
+        )
+        check("single: 1 entity", single.entities.size, 1)
+        check("single: entity name", single.entities[0].name, "Photosynthesis")
+        check("single: 1 relation", single.relations.size, 1)
+        check("single: relation head", single.relations[0].head, "Photosynthesis")
+
+        // 9b. fenced / prose-wrapped JSON (what the 1.5B model actually emits)
+        val fenced = ExtractionJson.parseSingle(
+            "Sure! Here is the extraction:\n```json\n{\"entities\":[{\"name\":\"Chlorophyll\",\"type\":\"term\",\"desc\":\"green pigment\"}],\"relations\":[]}\n```\nDone."
+        )
+        check("fenced: parsed", fenced.entities.size, 1)
+        check("fenced: name", fenced.entities[0].name, "Chlorophyll")
+
+        // 9c. garbage → regex mining fallback
+        val mined = ExtractionJson.parseSingle("sorry I cannot do that")
+        checkTrue("garbage → mining fallback with no names", mined.entities.isEmpty(), "${mined.entities}")
+        val mined2 = ExtractionJson.mineWithRegex("{\"name\":\"Broken\"} and {\"name\":\"Partly\"}")
+        check("mining: 2 names", mined2.entities.map { it.name }, listOf("Broken", "Partly"))
+
+        // 9d. entity cap — 12 offered, MAX_ENTITIES kept
+        val many = (1..12).joinToString(",") { "{\"name\":\"E$it\"}" }
+        val capped = ExtractionJson.parseSingle("{\"entities\":[$many],\"relations\":[]}")
+        check("cap: entities truncated", capped.entities.size, ExtractionJson.MAX_ENTITIES)
+
+        // 9e. desc containing braces must not break the outer-object scan
+        val tricky = ExtractionJson.parseSingle(
+            "{\"entities\":[{\"name\":\"Set\",\"desc\":\"a {fancy} notation\"}],\"relations\":[]}"
+        )
+        check("braces-in-string: parsed", tricky.entities.size, 1)
+        checkTrue("braces-in-string: desc kept", tricky.entities[0].desc.contains("fancy"), tricky.entities[0].desc)
+
+        // 9f. batch: exactly N items, order preserved
+        val batch = ExtractionJson.parseBatch(
+            "{\"extractions\":[" +
+                "{\"entities\":[{\"name\":\"A-entity\",\"type\":\"concept\",\"desc\":\"d\"}],\"relations\":[]}," +
+                "{\"entities\":[{\"name\":\"B-entity\",\"type\":\"term\",\"desc\":\"d\"}],\"relations\":[]}]}" , 2
+        )!!
+        check("batch: size matches", batch.size, 2)
+        check("batch: slot 0 order", batch[0].entities[0].name, "A-entity")
+        check("batch: slot 1 order", batch[1].entities[0].name, "B-entity")
+
+        // 9g. batch with a missing slot → that slot is empty, others keep content
+        val partial = ExtractionJson.parseBatch(
+            "{\"extractions\":[{\"entities\":[{\"name\":\"OnlyFirst\"}],\"relations\":[]}]}", 2
+        )!!
+        check("partial batch: slot 0 kept", partial[0].entities[0].name, "OnlyFirst")
+        check("partial batch: slot 1 empty", partial[1].entities.size, 0)
+
+        // 9h. wrong shape / garbage / zero
+        checkTrue("batch: wrong shape → all empty",
+            ExtractionJson.parseBatch("{\"entities\":[]}", 2) == List(2) { ExtractionJson.EMPTY })
+        checkTrue("batch: garbage → null", ExtractionJson.parseBatch("no json here", 2) == null)
+        check("batch: n=0 → empty", ExtractionJson.parseBatch("{}", 0), emptyList<ExtractionJson.Extraction>())
+
+        // 9i. invalid JSON item inside the array → skipped, not fatal
+        val mixedArr = ExtractionJson.parseBatch(
+            "{\"extractions\":[42,{\"entities\":[{\"name\":\"Survivor\"}],\"relations\":[]}]}", 2
+        )!!
+        check("batch: non-object slot skipped", mixedArr[0].entities.size, 0)
+        check("batch: valid slot survives", mixedArr[1].entities[0].name, "Survivor")
     }
 
     println("----")

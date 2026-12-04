@@ -46,12 +46,13 @@ import java.util.concurrent.ConcurrentHashMap
 class MainActivity : AppCompatActivity() {
 
     // ── views ─────────────────────────────────────────────────────────────
-    private lateinit var tabChat: ScrollView
+    private lateinit var tabChat: LinearLayout
     private lateinit var tabCreate: ScrollView
     private lateinit var tabRead: ScrollView
     private lateinit var tabCards: ScrollView
     private lateinit var tabModels: ScrollView
     private lateinit var tabHistory: ScrollView
+    private lateinit var chatScroll: ScrollView
     private lateinit var llChatMessages: LinearLayout
     private lateinit var etChat: EditText
     private lateinit var tvChatDoc: TextView
@@ -224,6 +225,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindViews() {
         tabChat = findViewById(R.id.tab_chat)
+        chatScroll = findViewById(R.id.chat_scroll)
         tabCreate = findViewById(R.id.tab_create)
         tabRead = findViewById(R.id.tab_read)
         tabCards = findViewById(R.id.tab_cards)
@@ -573,34 +575,50 @@ class MainActivity : AppCompatActivity() {
                 else -> assistantBubble(m)
             })
         }
-        tabChat.post { tabChat.fullScroll(View.FOCUS_DOWN) }
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun chatWelcomeView(): View = TextView(this).apply {
-        text = "Chat with your offline model (Qwen2.5-1.5B).\n\n" +
-            "Type a message, or attach a PDF / DOCX / TXT / image — it is read with " +
-            "the right local OCR (text layer, PP-OCRv4 or Tesseract in all your " +
-            "downloaded languages), embedded into the GraphRAG knowledge graph, and " +
-            "every answer is generated on-device.\n\n" +
-            "The model can answer with rendered study cards <card> and generated " +
-            "posters <poster> — they appear right here in the chat."
+        text = "Ask anything — or attach a PDF / DOCX / TXT / image and ask about " +
+            "it. Files are read with the right local OCR, indexed into GraphRAG, " +
+            "and answered by your offline 1.5B model. Cards and posters render " +
+            "right here."
         textSize = 13f
-        setPadding(dp(8), dp(16), dp(8), dp(8))
+        setTextColor(ContextCompat.getColor(context, R.color.ink))
+        setPadding(dp(8), dp(12), dp(8), dp(8))
     }
 
-    private fun bubbleFrame(): LinearLayout = LinearLayout(this).apply {
+    /** Rounded chat bubble frame; [fromUser] picks the chat-side alignment. */
+    private fun bubbleFrame(fromUser: Boolean): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         val lp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         )
-        lp.setMargins(0, 0, 0, dp(8))
+        lp.gravity = if (fromUser) Gravity.END else Gravity.START
+        // keep bubbles readable without eating the whole row width
+        lp.setMargins(
+            if (fromUser) dp(48) else 0,
+            0,
+            if (fromUser) 0 else dp(48),
+            dp(8)
+        )
         layoutParams = lp
-        setPadding(dp(10), dp(8), dp(10), dp(8))
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            if (fromUser) {
+                setColor(0xFFd1fae5.toInt()) // soft green — user side
+            } else {
+                setColor(0xFFFFFFFF.toInt())
+                setStroke(dp(1), 0xFFe2e8f0.toInt())
+            }
+        }
+        // clamp pathological one-word-wraps: still limited by the bubble width
+        minimumWidth = dp(72)
     }
 
     private fun userBubble(m: com.gencard.mobile.chat.ChatModels.ChatMessage): View =
-        bubbleFrame().apply {
-            setBackgroundColor(0xFFd1fae5.toInt()) // soft green — user side
+        bubbleFrame(fromUser = true).apply {
             addView(TextView(this@MainActivity).apply {
                 text = m.text.ifBlank { "(attached file)" }
                 textSize = 14f
@@ -617,8 +635,7 @@ class MainActivity : AppCompatActivity() {
         }
 
     private fun assistantBubble(m: com.gencard.mobile.chat.ChatModels.ChatMessage): View =
-        bubbleFrame().apply {
-            setBackgroundColor(0xFFFFFFFF.toInt())
+        bubbleFrame(fromUser = false).apply {
             if (m.isPending) {
                 addView(TextView(this@MainActivity).apply {
                     text = m.stage + " …"

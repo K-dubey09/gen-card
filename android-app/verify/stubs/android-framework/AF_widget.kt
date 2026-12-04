@@ -92,6 +92,7 @@ open class LinearLayout(context: Context) : ViewGroup(context) {
 
     class LayoutParams(width: Int, height: Int) : ViewGroup.LayoutParams(width, height) {
         var weight: Float = 0f
+        var gravity: Int = 0
         constructor(width: Int, height: Int, weight: Float) : this(width, height) { this.weight = weight }
         override fun setMargins(l: Int, t: Int, r: Int, b: Int) {}
 

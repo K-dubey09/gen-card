@@ -17,6 +17,20 @@ import java.io.File
  */
 object ModelCatalog {
 
+    /**
+     * QUANTIZATION POLICY — "quantized everywhere it exists":
+     *
+     *  - PP-OCRv4 / TrOCR / MiniLM ship INT8-quantized ONNX builds (they are
+     *    the smallest official builds; nothing fp32 is ever downloaded).
+     *  - The SLM ships q8 — Qwen2.5-1.5B-Instruct has NO official q4 LiteRT
+     *    build upstream (the litert-community repo publishes f32 and q8 only),
+     *    and unverified third-party re-quantizations are refused. The latency
+     *    win on-device therefore comes from FEWER + SHORTER SLM calls
+     *    (batched extraction in [com.gencard.mobile.graphrag.EntityExtractor]),
+     *    not from a riskier q4 blob.
+     *  - Sub-int8 embeddings (a hypothetical q4 MiniLM) would measurably hurt
+     *    retrieval quality for ~0 MB saved — intentionally not used.
+     */
     enum class Kind {
         /** Printed-text OCR — PP-OCRv4 det+rec+cls (ONNX, ~16 MB). */
         OCR_PRINTED,

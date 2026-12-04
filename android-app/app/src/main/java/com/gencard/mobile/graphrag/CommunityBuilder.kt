@@ -77,8 +77,71 @@ object CommunityBuilder {
         return out
     }
 
-    /** SLM summary for one community (2-3 sentences, ≤ 260 chars). */
+    /**
+     * SLM summary for one community (2-3 sentences, ≤ 260 chars).
+     * Kept as the deterministic-safe fallback used by [summarizeAll].
+     */
     fun summarize(members: List<GraphStore.EntityRow>, relations: List<GraphStore.RelationRow>): String {
+        val user = communityPrompt(members, relations)
+        return try {
+            LlmEngine.chat("You compress study notes. Be factual, use only given facts.", user, temperature = 0.3f)
+                .replace(Regex("\\s+"), " ").trim().take(600)
+        } catch (t: Throwable) {
+            fallbackSummary(members)
+        }
+    }
+
+    /**
+     * ONE SLM call for ALL communities — the old path spent one call per
+     * community (up to 8 extra model calls per indexed document). Each theme
+     * becomes one short sentence; any theme the model fails to answer falls
+     * back to its member-name list, so the output always aligns with the
+     * input order (communities[i] → summaries[i]).
+     */
+    fun summarizeAll(
+        communities: List<List<GraphStore.EntityRow>>,
+        relations: List<GraphStore.RelationRow>,
+        maxThemes: Int = 8
+    ): List<String> {
+        if (communities.isEmpty()) return emptyList()
+        val themes = communities.take(maxThemes)
+        val body = themes.mapIndexed { i, members ->
+            val names = members.take(10).joinToString(", ") { it.name }
+            val relLines = relations
+                .filter { r ->
+                    members.any { it.name.equals(r.headName, true) } &&
+                        members.any { it.name.equals(r.tailName, true) }
+                }
+                .take(4)
+                .joinToString("; ") { "${it.headName} --${it.rel}--> ${it.tailName}" }
+            "[${i + 1}] Entities: $names" + if (relLines.isNotBlank()) "\nRelations: $relLines" else ""
+        }.joinToString("\n\n")
+        val user = "A document was clustered into ${themes.size} THEMES (groups of concepts).\n" +
+            "For each theme write ONE sentence (≤ 18 words) about what that theme covers, " +
+            "using only the given facts.\n" +
+            "Return JSON exactly: {\"themes\":[\"…\",\"…\"]} with ${themes.size} strings, in order.\n\n" +
+            "THEMES:\n$body"
+        val out = MutableList(themes.size) { i -> fallbackSummary(themes[i]) }
+        try {
+            val raw = LlmEngine.chat(
+                "You compress study notes. Be factual, use only given facts. Output ONLY JSON.",
+                user, temperature = 0.3f
+            )
+            val json = ExtractionJson.firstJsonObject(raw)
+            val arr = json?.optJSONArray("themes")
+            if (arr != null) {
+                for (i in 0 until minOf(arr.length(), themes.size)) {
+                    val s = arr.optString(i, "").trim()
+                    if (s.isNotBlank()) out[i] = s.replace(Regex("\\s+"), " ").take(260)
+                }
+            }
+        } catch (_: Throwable) {
+            // deterministic fallbacks already in place
+        }
+        return out
+    }
+
+    private fun communityPrompt(members: List<GraphStore.EntityRow>, relations: List<GraphStore.RelationRow>): String {
         val names = members.take(12).joinToString(", ") { it.name }
         val relLines = relations
             .filter { r ->
@@ -87,16 +150,13 @@ object CommunityBuilder {
             }
             .take(10)
             .joinToString("\n") { "- ${it.headName} --${it.rel}--> ${it.tailName}: ${it.desc}" }
-        val user = "Facts extracted from one document:\n" +
+        return "Facts extracted from one document:\n" +
             "Entities: $names\n" +
             (if (relLines.isNotBlank()) "Relations:\n$relLines\n" else "") +
             "\nIn 2-3 plain sentences (max 60 words), describe what this group of concepts is about. " +
             "Output only the description."
-        return try {
-            LlmEngine.chat("You compress study notes. Be factual, use only given facts.", user, temperature = 0.3f)
-                .replace(Regex("\\s+"), " ").trim().take(600)
-        } catch (t: Throwable) {
-            names.take(200)
-        }
     }
+
+    private fun fallbackSummary(members: List<GraphStore.EntityRow>): String =
+        members.take(12).joinToString(", ") { it.name }.take(200)
 }

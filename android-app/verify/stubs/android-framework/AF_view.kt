@@ -10,6 +10,7 @@ open class View(val context: Context) {
     var isEnabled: Boolean = true
     open var layoutParams: ViewGroup.LayoutParams? = null
     open val parent: View? get() = null
+    var minimumWidth: Int = 0
 
     val measuredHeight: Int get() = 100
     val measuredWidth: Int get() = 100

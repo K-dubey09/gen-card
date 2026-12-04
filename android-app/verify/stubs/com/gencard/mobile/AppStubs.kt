@@ -26,6 +26,7 @@ object R {
         const val btn_chat_send = 138
         const val btn_chat_new = 139
         const val btn_chat_delete = 141
+        const val chat_scroll = 156
         const val bottom_nav = 140
         const val nav_bar = 142
         const val nav_chat = 155

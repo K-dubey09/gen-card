@@ -36,9 +36,11 @@ object GraphRag {
 
     /**
      * Index a document end-to-end:
-     * chunk → embed chunks → SLM entity/relation extraction per chunk →
-     * graph merge (dedupe entities) → embed entities → link chunks →
-     * community detection → SLM community summaries.
+     * chunk → embed chunks (one batched MiniLM run) → BATCHED SLM
+     * entity/relation extraction (2 chunks per call) →
+     * graph merge (dedupe entities, ONE batched concept-embedding run) →
+     * link chunks → community detection → ONE SLM call for all community
+     * summaries.
      *
      * @param dkr optional Document Knowledge Representation — when present,
      *             chunks come from reconstructed elements with section
@@ -70,7 +72,7 @@ object GraphRag {
         if (chunks.isEmpty()) throw IllegalStateException("No readable text found to index.")
         val docId = store.insertDoc(docName, hash, chunks.size)
 
-        // 1) embed chunks
+        // 1) embed chunks (ONE batched MiniLM run — ONNX, a couple of seconds)
         Embedder.ensure(ctx)
         onProgress("embedding chunks", 0, chunks.size)
         val chunkVecs = run {
@@ -81,47 +83,92 @@ object GraphRag {
             store.insertChunk(docId, c.page, c.ord, c.text, chunkVecs[i])
         }
 
-        // 2) SLM extraction per chunk (the expensive step — 1 call / chunk)
+        // 2) SLM extraction — BATCHED (2 chunks / call instead of 1 call per
+        //    chunk): a 41-chunk document goes from ~41 model calls to ~21,
+        //    with shorter bounded answers. Progress counts batches.
         LlmEngine.ensure(ctx)
+        val extractions = EntityExtractor.extractBatch(chunks.map { it.text }) { done, total ->
+            onProgress("extracting concepts (SLM)", done, total)
+        }
+
+        // 3) merge entities across chunks (dedupe by name) — NO embedding in
+        //    this pass; new concepts are collected first and embedded in ONE
+        //    batched MiniLM call afterwards (the old loop paid one session
+        //    run per new entity).
         val entityIds = HashMap<String, Long>() // lower(name) → entity id
-        chunks.forEachIndexed { i, chunk ->
-            onProgress("extracting concepts (SLM)", i + 1, chunks.size)
-            val ex = EntityExtractor.extract(chunk.text)
+        data class NewEntity(
+            val name: String, val type: String, val desc: String,
+            val text: String,                      // "name. desc" → embedding input
+            var extraOccurrences: MutableList<String> = mutableListOf()
+        )
+        val newEntities = LinkedHashMap<String, NewEntity>() // lower(name) → pending insert
+
+        extractions.forEachIndexed { i, ex ->
             for (e in ex.entities) {
                 val key = e.name.lowercase()
-                val existingId = entityIds[key] ?: store.entityByName(docId, e.name)?.id
-                if (existingId != null) {
-                    entityIds[key] = existingId
-                    store.bumpEntityFreq(existingId, 1, e.desc.ifBlank { null })
+                val knownId = entityIds[key]
+                if (knownId != null) {
+                    store.bumpEntityFreq(knownId, 1, e.desc.ifBlank { null })
                 } else {
-                    // embed the concept (name + description) so it lives in vector space too
-                    val vec = Embedder.embedOne((e.name + ". " + e.desc).take(220))
-                    val newId = store.insertEntity(docId, e.name, e.type, e.desc, 1, vec)
-                    entityIds[key] = newId
+                    val pending = newEntities[key]
+                    if (pending != null) {
+                        pending.extraOccurrences.add(e.desc)
+                    } else {
+                        newEntities[key] = NewEntity(
+                            name = e.name, type = e.type, desc = e.desc,
+                            text = (e.name + ". " + e.desc).take(220)
+                        )
+                    }
                 }
             }
+        }
+
+        // 4) embed + insert the new concepts, then replay per-chunk bumps so
+        //    stored freq counts match the chunk occurrences exactly.
+        if (newEntities.isNotEmpty()) {
+            onProgress("embedding concepts", 0, 1)
+            val vecs = Embedder.embed(newEntities.values.map { it.text })
+            for ((idx, pending) in newEntities.values.withIndex()) {
+                val newId = store.insertEntity(
+                    docId, pending.name, pending.type, pending.desc, 1, vecs[idx]
+                )
+                entityIds[pending.name.lowercase()] = newId
+                for (desc in pending.extraOccurrences) {
+                    store.bumpEntityFreq(newId, 1, desc.ifBlank { null })
+                }
+            }
+        }
+
+        // 5) relations (resolved against the FULL entity set of the document,
+        //    so cross-chunk references now survive) + chunk↔entity links.
+        extractions.forEachIndexed { i, ex ->
             for (r in ex.relations) {
                 val h = entityIds[r.head.lowercase()] ?: continue
                 val t = entityIds[r.tail.lowercase()] ?: continue
                 if (h == t) continue
-                store.insertRelation(docId, h, t, r.relation, r.desc, 1, chunk.page, chunkIds[i])
+                store.insertRelation(docId, h, t, r.relation, r.desc, 1, chunks[i].page, chunkIds[i])
             }
             for (name in ex.entities.map { it.name.lowercase() }.distinct()) {
                 entityIds[name]?.let { store.linkChunkEntity(chunkIds[i], it) }
             }
         }
 
-        // 3) communities + summaries
+        // 6) communities + ONE SLM call for all theme summaries (the old
+        //    path spent one call per community — up to 8 extra calls).
         onProgress("building communities", 0, 1)
         val entities = store.entitiesFor(docId)
         val relations = store.relationsFor(docId)
         val communities = CommunityBuilder.detect(entities, relations)
         val maxSummaries = 8
-        communities.take(maxSummaries).forEachIndexed { i, comm ->
-            onProgress("summarizing community", i + 1, minOf(communities.size, maxSummaries))
-            val members = entities.filter { it.id in comm.members }
-            val summary = CommunityBuilder.summarize(members, relations)
-            store.insertCommunity(docId, comm.members, summary)
+        onProgress("summarizing themes (SLM)", 1, 1)
+        val summaries = CommunityBuilder.summarizeAll(
+            communities.map { comm -> entities.filter { it.id in comm.members } },
+            relations, maxThemes = maxSummaries
+        )
+        communities.forEachIndexed { i, comm ->
+            store.insertCommunity(docId, comm.members, summaries.getOrElse(i) {
+                entities.filter { it.id in comm.members }.joinToString(", ") { it.name }.take(400)
+            })
         }
         // remaining (small) communities get a plain member-list summary — still queryable
         communities.drop(maxSummaries).forEach { comm ->
