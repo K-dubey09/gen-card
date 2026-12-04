@@ -35,11 +35,17 @@ fun joinBlocksAsText(blocks: List<OcrBlock>): String {
     var prev: OcrBlock? = null
     for (b in blocks) {
         if (sb.isNotEmpty() && b.text.isNotBlank()) {
-            val sameRow = prev?.hasBbox == true && b.hasBbox &&
-                (b.ymin!! - prev!!.ymin!!).let { gap ->
-                    val minH = minOf(prev.ymax!! - prev.ymin!!, b.ymax!! - b.ymin!!)
-                    -gap < minH * 0.6f && gap < minH * 0.9f
-                }
+            // Snapshot into a stable local val: a mutable var captured by the
+            // row-test branch can't be smart-cast by the compiler (K1.9) and
+            // fails CI with "captured by a changing closure".
+            val p = prev
+            val sameRow: Boolean = if (p != null && p.hasBbox && b.hasBbox) {
+                val gap = b.ymin!! - p.ymin!!
+                val minH = minOf(p.ymax!! - p.ymin!!, b.ymax!! - b.ymin!!)
+                -gap < minH * 0.6f && gap < minH * 0.9f
+            } else {
+                false
+            }
             sb.append(if (sameRow) ' ' else '\n')
         }
         sb.append(b.text)
