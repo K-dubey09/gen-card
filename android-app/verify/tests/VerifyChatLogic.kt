@@ -301,6 +301,81 @@ fun main() {
         checkTrue("card color fixed", c.color in CardSanitizer.CARD_COLORS, c.color)
     }
 
+    // ══════════ 8. END-TO-END chat turn integrity ══════════
+    // The full data path of one turn with a docx attachment, using ONLY the
+    // real production code: DocxReader → Chunker → OcrRouter provenance →
+    // history digest → prompt budget → (simulated SLM reply) → ChatTags →
+    // poster HTML. If any stage corrupts data, the checks below catch it.
+    run {
+        // 1. a real .docx with text + an embedded image
+        val docXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body>
+<w:p><w:r><w:t>Photosynthesis is the process by which plants convert light energy into chemical energy.</w:t></w:r></w:p>
+<w:p><w:r><w:t>The light reactions occur in the thylakoid membranes and split water to release oxygen.</w:t></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Stage</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Location</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+</w:body></w:document>"""
+        val bos = ByteArrayOutputStream()
+        ZipOutputStream(bos).use { zip ->
+            zip.putNextEntry(ZipEntry("word/document.xml")); zip.write(docXml.toByteArray()); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("word/media/diagram1.png")); zip.write(ByteArray(32) { 7 }); zip.closeEntry()
+        }
+        val docx = DocxReader.read(ByteArrayInputStream(bos.toByteArray()))
+        // 2 body paragraphs + 1 table block (cells joined "Stage | Location")
+        check("e2e docx paragraphs", docx.paragraphs.size, 3)
+        checkTrue("e2e docx table text present",
+            docx.paragraphs.any { it.contains("Stage") && it.contains("Location") })
+        check("e2e docx media", docx.media.size, 1)
+
+        // 2. build the document text the way ChatIngest assembles it and chunk it
+        //    with the REAL GraphRAG chunker
+        val docText = docx.paragraphs.joinToString("\n\n") + "\n\n" +
+            docx.paragraphs.joinToString("\n") // make it long enough for >1 chunk
+        val chunks = com.gencard.mobile.graphrag.Chunker.chunk(docText)
+        checkTrue("e2e chunker produced chunks", chunks.isNotEmpty(), "${chunks.size}")
+        checkTrue("e2e chunks carry the content",
+            chunks.any { it.text.contains("Photosynthesis") })
+
+        // 3. OCR provenance line (what a parse report would say)
+        val avail = OcrRouter.EngineAvail(ppocr = true, trocr = false, tessPacks = 3)
+        val chain = OcrRouter.engineChain(isDocument = false, avail = avail)
+        check("e2e image OCR chain for docx media", chain, listOf(OcrRouter.TESS, OcrRouter.PPOCR))
+        checkTrue("e2e provenance line renders",
+            OcrRouter.describeChain(chain, setOf(OcrRouter.TESS)).startsWith("– PP-OCRv4") ||
+                OcrRouter.describeChain(chain, setOf(OcrRouter.TESS)).contains("PP-OCRv4"))
+
+        // 4. history digest + prompt stay inside the KV budget
+        val history = ChatModels.historyDigest(listOf(
+            ChatModels.ChatMessage(1, ChatModels.Role.USER, "What is photosynthesis?"),
+            ChatModels.ChatMessage(2, ChatModels.Role.ASSISTANT, "It is how plants convert light to sugar."),
+            ChatModels.ChatMessage(3, ChatModels.Role.USER, "Make me a poster about it", attachment = ChatModels.AttachmentRef(
+                "bio.docx", "docx", 1, docText.length, 1, listOf("text-layer"), true, "text from Word XML")
+            )
+        ))
+        val prompt = ChatEngine.buildTurnPrompt(history, null, null, "Make me a poster about photosynthesis")
+        checkTrue("e2e prompt within budget", prompt.length <= ChatEngine.PROMPT_CHAR_BUDGET,
+            "len=${prompt.length}")
+        checkTrue("e2e prompt carries the ask", prompt.contains("Make me a poster about photosynthesis"))
+
+        // 5. the SLM's tag-protocol reply parses into renderable segments
+        val reply = "Here is your poster:\n<poster>{\"title\":\"Photosynthesis\",\"subtitle\":\"Light to sugar\"," +
+            "\"lines\":[\"Light reactions\",\"Calvin cycle\"],\"palette\":\"emerald\"}</poster>\n" +
+            "Tap it to open full size."
+        val segs = ChatTags.parseReply(reply)
+        check("e2e segment count", segs.size, 3)
+        val posterSeg = segs.filterIsInstance<ChatTags.Segment.PosterSeg>().firstOrNull()
+        checkTrue("e2e poster segment present", posterSeg != null)
+        check("e2e poster palette survives the round trip", posterSeg?.spec?.palette, "emerald")
+
+        // 6. the poster HTML the device will render is complete and safe
+        val html = ChatTags.posterHtml(posterSeg!!.spec)
+        checkTrue("e2e poster html has title", html.contains("Photosynthesis"))
+        checkTrue("e2e poster html has both lines", html.contains("Light reactions") && html.contains("Calvin cycle"))
+        checkTrue("e2e poster html has the footer", html.contains("GenCard"))
+        checkTrue("e2e poster html is self-contained (no external refs)",
+            !html.contains("http://") && !html.contains("https://") && !html.contains("<img"))
+    }
+
     println("----")
     println("RESULT: $passed passed, $failed failed")
     if (failed > 0) kotlin.system.exitProcess(1)

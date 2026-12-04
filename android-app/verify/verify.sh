@@ -71,6 +71,8 @@ TESTOUT=$("$KOTLINC" "$HERE/tests/VerifyChatLogic.kt" \
   "$APP/com/gencard/mobile/chat/OcrRouter.kt" \
   "$APP/com/gencard/mobile/chat/DocxReader.kt" \
   "$APP/com/gencard/mobile/chat/ChatEngine.kt" \
+  "$APP/com/gencard/mobile/graphrag/Chunker.kt" \
+  "$APP/com/gencard/mobile/dkr/Dkr.kt" \
   -cp "$JSON_JAR" -d "$CACHE/test-classes" 2>&1)
 if echo "$TESTOUT" | grep -q "error: "; then
   echo "$TESTOUT" | grep "error: " | head -20
