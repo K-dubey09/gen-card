@@ -29,6 +29,9 @@ class App : Application() {
         Outputs.ensureDirs(this)
         HistoryStore.ensure(this)
         com.gencard.mobile.graphrag.GraphStore.dbPath(this) // ensure the graph db folder exists
+        // Keep the SLM warm between turns: registers the app context and
+        // starts the idle watchdog (auto-unload after 10 quiet minutes).
+        LlmEngine.attach(this)
     }
 
     override fun onTrimMemory(level: Int) {
@@ -36,7 +39,13 @@ class App : Application() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             OcrEngine.release("system memory pressure (level $level)")
             Embedder.release("system memory pressure (level $level)")
-            LlmEngine.release("system memory pressure (level $level)")
+            // The SLM is the single most expensive thing to re-load (~10-30 s),
+            // and with it resident the system asks to trim often — only give it
+            // up under REAL pressure (critical/complete), never mid-generation
+            // (LlmEngine.release refuses while generating).
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+                LlmEngine.release("system memory pressure (level $level)")
+            }
         }
     }
 

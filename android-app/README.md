@@ -193,9 +193,15 @@ android-app/                     ← fully self-contained (copy anywhere)
 │   ├── BpeTokenizer.kt          ← byte-level BPE for TrOCR
 │   ├── LlmEngine.kt             ← Qwen2.5-1.5B via MediaPipe LLM Inference
 │   ├── CardSanitizer.kt         ← web-compatible card JSON sanitizer (Kotlin port)
+│   ├── chat/                    ← the chat page pipeline: ChatEngine (ChatML
+│   │                              prompts + budgets), StreamHarness (tag-aware
+│   │                              token-stream state machine), ChatStreamBus
+│   │                              (worker → UI live events), ChatTags, ChatIngest,
+│   │                              ChatStore, OcrRouter, DocxReader
 │   ├── graphrag/                ← Chunker, WordPieceTokenizer, Embedder,
 │   │                              GraphStore (SQLite vector db + graph),
-│   │                              EntityExtractor, CommunityBuilder, GraphRag
+│   │                              LightExtractor (deterministic, SLM-free),
+│   │                              CommunityBuilder, GraphRag
 │   ├── PdfTools.kt              ← text-layer extraction + page rasteriser
 │   ├── HtmlRenderer.kt          ← offscreen WebView → bitmap
 │   ├── CardSpec.kt              ← JSON spec → canvas bitmap (web palettes)
@@ -205,6 +211,9 @@ android-app/                     ← fully self-contained (copy anywhere)
 │       ├── ModelDownloadWorker.kt   (resumable multi-file bundles + tess packs)
 │       ├── CreateJobWorker.kt
 │       ├── ReadJobWorker.kt         (OCR engine choice)
+│       ├── ChatJobWorker.kt         (chat turn: ingest → GraphRAG → streamed
+│       │                             KV-session answer → tag placeholders →
+│       │                             parallel poster PNG rendering)
 │       └── CardsJobWorker.kt        (doc → GraphRAG index → cards)
 ├── samples/                     ← sample-card.html / sample-card.json
 └── (Gradle project files)
@@ -212,6 +221,31 @@ android-app/                     ← fully self-contained (copy anywhere)
 
 The GraphRAG design (why not plain RAG, embeddings choice, vector-store math,
 memory budget) is documented in [`../docs/GRAPHRAG.md`](../docs/GRAPHRAG.md).
+
+### Chat latency & streaming architecture
+
+Why a follow-up question now answers in ~1 s instead of repeating the
+first-question latency — and how the reply is rendered live:
+
+1. **Warm model** — the SLM stays mapped in RAM for 10 idle minutes
+   (`LlmEngine.attach` watchdog) instead of being unloaded after every turn,
+   so no turn pays the ~10-30 s model load again.
+2. **Persistent KV session** — one native `LlmInferenceSession` per
+   conversation: history is *cached tokens*, not re-sent text. Each turn
+   prefills only the new user chunk; when the ekv1280 window overflows the
+   session rebuilds transparently from a compact digest.
+3. **Token streaming** — `generateResponseAsync(ProgressListener)` decodes
+   token-by-token into the chat bubble via `ChatStreamBus`; nothing blocks
+   on the full reply.
+4. **Tag harness** — `StreamHarness` splits the stream: prose streams,
+   `<card>`/`<poster>` bodies become placeholder chips (with chunking
+   progress) and are parsed on completion — unclosed/truncated tags are
+   salvaged (balanced-JSON completion), never dumped as raw text.
+5. **Parallel rendering** — poster PNGs render in a WebView pool (max 2)
+   while prose keeps streaming; each image replaces its placeholder in place.
+6. **Interruptible** — the Stop button flips a cancel flag; the native
+   decode is cancelled within ~200 ms, everything decoded so far is kept,
+   and the next question can be asked immediately.
 
 ### Moving it to its own repository later
 

@@ -21,6 +21,54 @@ object ChatModels {
 
     enum class Role { USER, ASSISTANT }
 
+    /**
+     * One ordered piece of an assistant reply — lets the chat render text,
+     * cards and poster images IN THE ORDER the model produced them (the flat
+     * `cards`/`images` lists alone lose the interleaving).
+     *
+     * t = "text"    → v carries the prose
+     * t = "card"    → cardIndex points into ChatMessage.cards
+     * t = "poster"  → image carries the rendered PNG path
+     * t = "pending" → placeholder while a tag body streams / a poster renders
+     *                 (kind = "card" | "poster"); replaced when done
+     */
+    data class ReplySegment(
+        val t: String,
+        val v: String = "",
+        val cardIndex: Int = -1,
+        val image: String = "",
+        val kind: String = ""
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("t", t)
+            .put("v", v)
+            .put("i", cardIndex)
+            .put("img", image)
+            .put("k", kind)
+
+        companion object {
+            fun fromJson(o: JSONObject): ReplySegment = ReplySegment(
+                t = o.optString("t", "text"),
+                v = o.optString("v", ""),
+                cardIndex = o.optInt("i", -1),
+                image = o.optString("img", ""),
+                kind = o.optString("k", "")
+            )
+        }
+    }
+
+    fun segmentsToJson(segs: List<ReplySegment>): JSONArray =
+        JSONArray().apply { segs.forEach { put(it.toJson()) } }
+
+    fun segmentsFromJson(arr: JSONArray?): List<ReplySegment> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<ReplySegment>(arr.length())
+        for (i in 0 until arr.length()) {
+            (arr.optJSONObject(i) ?: continue).let { out.add(ReplySegment.fromJson(it)) }
+        }
+        return out
+    }
+
     /** Where an attachment came from / how it was read — shown in the chat. */
     data class AttachmentRef(
         val name: String,
@@ -64,7 +112,8 @@ object ChatModels {
         val images: List<String> = emptyList(),      // absolute PNG paths (posters / doc images)
         val attachment: AttachmentRef? = null,
         val tsMs: Long = System.currentTimeMillis(),
-        val stage: String = ""                        // non-empty ⇒ message is IN PROGRESS
+        val stage: String = "",                       // non-empty ⇒ message is IN PROGRESS
+        val segments: List<ReplySegment> = emptyList() // ordered reply layout (text/card/poster)
     ) {
         val isPending: Boolean get() = stage.isNotEmpty()
 
@@ -76,6 +125,7 @@ object ChatModels {
             .put("attachment", attachment?.toJson() ?: JSONObject.NULL)
             .put("ts", tsMs)
             .put("stage", stage)
+            .put("segments", segmentsToJson(segments))
 
         companion object {
             fun fromJson(o: JSONObject): ChatMessage {
@@ -97,7 +147,8 @@ object ChatModels {
                     images = imgs,
                     attachment = att,
                     tsMs = o.optLong("ts", 0L),
-                    stage = o.optString("stage", "")
+                    stage = o.optString("stage", ""),
+                    segments = segmentsFromJson(o.optJSONArray("segments"))
                 )
             }
         }

@@ -23,12 +23,19 @@ import com.gencard.mobile.chat.ChatEngine
 import com.gencard.mobile.chat.ChatIngest
 import com.gencard.mobile.chat.ChatModels
 import com.gencard.mobile.chat.ChatStore
+import com.gencard.mobile.chat.ChatStreamBus
 import com.gencard.mobile.chat.ChatTags
+import com.gencard.mobile.chat.StreamHarness
 import com.gencard.mobile.graphrag.GraphRag
-import com.gencard.mobile.graphrag.GraphStore
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.io.File
 
 /**
@@ -37,19 +44,25 @@ import java.io.File
  *
  *   1. user message persisted (ChatStore)
  *   2. attachment? → ChatIngest: intelligent parse (direct text / DOCX+media /
- *      PDF text layer + OCR chain / image OCR chain), embedded images OCR'd
- *      and saved as PNGs, DKR built
+ *      PDF text layer + OCR chain / image OCR chain), DKR built
  *   3. parsed text → MiniLM embeddings + DETERMINISTIC graph build (no SLM,
- *      ~seconds) → GraphRAG knowledge graph (chunks, entities, relations,
- *      communities) — persisted across turns, indexed once per document
+ *      ~seconds) → GraphRAG knowledge graph — indexed ONCE per document
  *   4. GraphRag.retrieveAcross(query) → cited context pack
- *   5. Qwen2.5-1.5B answers with the TAG PROTOCOL (ChatML system prompt)
- *   6. ChatTags.parseReply → cards rendered natively in the chat, poster
- *      specs rendered to PNG by the on-device HTML renderer and shown inline
+ *   5. Qwen2.5-1.5B answers through the WARM KV session — the model stays
+ *      loaded between turns and tokens stream as they decode
+ *      (LlmEngine.chatTurnStreaming)
+ *   6. StreamHarness splits the stream: prose streams into the chat bubble;
+ *      card/poster tags become PLACEHOLDER chips, their bodies are chunked
+ *      in the background and parsed on completion; posters render to PNG IN
+ *      PARALLEL while the prose keeps streaming
  *   7. everything saved (conversation JSON + outputs) → notification
  *
+ * Interruptible: the chat's Stop button flips ChatStreamBus.cancelRequested
+ * — the turn finalizes within ~200 ms with everything decoded so far kept,
+ * and the user can immediately ask a new question (turns run serially).
+ *
  * If any stage fails the user still gets a visible chat message describing
- * what to do (download a model, retry, …) — the chat never dies silently.
+ * what to do — the chat never dies silently.
  */
 class ChatJobWorker(ctx: Context, params: WorkerParameters) :
     CoroutineWorker(ctx, params) {
@@ -197,7 +210,7 @@ class ChatJobWorker(ctx: Context, params: WorkerParameters) :
                 ChatStore.save(ctx, conv)
             }
 
-            // ── 3. retrieval + generation ────────────────────────────────────
+            // ── 3. retrieval ─────────────────────────────────────────────────
             val genMsgId = nextId()
             ensurePending(ctx, convId, genMsgId, "Retrieving context…")
             Notifications.progress(ctx, Notifications.CH_JOBS, Notifications.ID_CARDS,
@@ -215,64 +228,189 @@ class ChatJobWorker(ctx: Context, params: WorkerParameters) :
             Notifications.progress(ctx, Notifications.CH_JOBS, Notifications.ID_CARDS,
                 "Chat", "Thinking…")
 
+            // WARM KV SESSIONS: the conversation lives in the session's KV
+            // cache — the history is re-sent ONLY when the session is (re)built
+            // (first turn after app start, window overflow, after a Stop).
+            val firstTurn = !LlmEngine.hasSession(convId)
             val history = ChatModels.historyDigest(
-                conv.messages.filter { it.id != genMsgId && it.id != pendingMsgId },
-                maxChars = 600
+                ChatStore.load(ctx, convId)?.messages
+                    ?.filter { it.id != genMsgId && it.id != pendingMsgId }
+                    ?: conv.messages,
+                maxChars = 700
             )
             val attDigest = attRef?.let {
                 ChatEngine.attachmentDigestOf(it, packed?.chunks?.firstOrNull()?.text ?: "")
             }
             val prompt = ChatEngine.buildTurnPrompt(
-                history = history,
+                history = if (firstTurn) history else "",
                 graphContext = packed?.context,
                 attachmentDigest = attDigest,
                 userText = text.ifBlank { "Summarize the attached document for me." }
             )
 
-            val raw = LlmEngine.run {
-                ensure(ctx)
-                try { chat(ChatEngine.SYSTEM_PROMPT, prompt, temperature = 0.5f) }
-                finally { release("chat turn done") }
-            }
+            // ── 4. STREAMING generation ──────────────────────────────────────
+            var cancelled = false
+            val finalSegs = ArrayList<ChatModels.ReplySegment>()
+            val finalCards = ArrayList<CardSanitizer.Card>()
+            val finalImages = ArrayList<String>()
+            // the decoder thread (text deltas) and the parallel poster render
+            // jobs (segment completion) mutate the SAME lists — every access
+            // is guarded by this monitor
+            val segLock = Any()
 
-            // ── 4. render the reply: tags → rich blocks ─────────────────────
-            val segments = ChatTags.parseReply(raw)
-            val replyText = segments.filterIsInstance<ChatTags.Segment.Text>()
-                .joinToString("\n\n") { it.text.trim() }
-                .ifBlank { raw.substringBefore("<card").substringBefore("<poster").trim() }
-            val cards = segments.filterIsInstance<ChatTags.Segment.CardSeg>().map { it.card }
-            val posters = segments.filterIsInstance<ChatTags.Segment.PosterSeg>()
+            coroutineScope {
+                val renderJobs = mutableListOf<Job>()
+                val renderGate = Semaphore(2)        // max 2 poster renders at once
+                var lastPersist = 0L
 
-            val posterFiles = mutableListOf<String>()
-            withContext(Dispatchers.IO) {
-                posters.take(1).forEachIndexed { i, p ->
-                    Notifications.progress(ctx, Notifications.CH_JOBS, Notifications.ID_CARDS,
-                        "Chat", "Rendering poster…")
-                    val html = ChatTags.posterHtml(p.spec)
-                    val bmp = HtmlRenderer.render(ctx, html, 1080)
+                /** Durable snapshot of the in-flight reply (atomic save). */
+                fun runSnapshotSync(done: Boolean) {
                     try {
-                        val f = File(Outputs.outputsDir(ctx), Outputs.uniqueName("chat-poster", "png"))
-                        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
-                        Outputs.publishToDownloads(ctx, f, "image/png")
-                        posterFiles.add(f.absolutePath)
-                    } finally {
-                        bmp.recycle()
+                        val segs: List<ChatModels.ReplySegment>
+                        val cards: List<CardSanitizer.Card>
+                        val imgs: List<String>
+                        synchronized(segLock) {
+                            segs = finalSegs.toList()
+                            cards = finalCards.toList()
+                            imgs = finalImages.toList()
+                        }
+                        val convNow = ChatStore.load(ctx, convId) ?: return
+                        val snap = ChatModels.ChatMessage(
+                            id = genMsgId,
+                            role = ChatModels.Role.ASSISTANT,
+                            text = segs.filter { it.t == "text" }
+                                .joinToString("\n\n") { it.v.trim() }
+                                .ifBlank { if (done) "(the model returned only rich content)" else "" },
+                            cards = cards,
+                            images = imgs,
+                            segments = segs,
+                            tsMs = System.currentTimeMillis(),
+                            stage = if (done) "" else "Streaming…"
+                        )
+                        ChatStore.save(
+                            ctx,
+                            convNow.copy(
+                                messages = ChatModels.trim(
+                                    convNow.messages.filter { it.id != genMsgId } + snap
+                                )
+                            )
+                        )
+                    } catch (_: Throwable) {
                     }
                 }
+
+                fun persistThrottled() {
+                    val now = System.currentTimeMillis()
+                    if (now - lastPersist < 900) return
+                    lastPersist = now
+                    runSnapshotSync(done = false)
+                }
+
+                /** Safety net: a dangling pending segment becomes explanatory text. */
+                fun finalizePending() {
+                    synchronized(segLock) {
+                        for (i in finalSegs.indices) {
+                            if (finalSegs[i].t == "pending") {
+                                finalSegs[i] = ChatModels.ReplySegment(
+                                    t = "text",
+                                    v = "(a " + finalSegs[i].kind +
+                                        " was still being written when this answer stopped)"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // ONE harness session for the whole reply — the state machine
+                // must live across token deltas
+                val harness = StreamHarness.Session { ev ->
+                    when (ev) {
+                        is StreamHarness.Event.TextDelta -> {
+                            synchronized(segLock) {
+                                val last = finalSegs.lastOrNull()
+                                if (last != null && last.t == "text") {
+                                    finalSegs[finalSegs.size - 1] =
+                                        last.copy(v = last.v + ev.text)
+                                } else {
+                                    finalSegs.add(ChatModels.ReplySegment(t = "text", v = ev.text))
+                                }
+                            }
+                            ChatStreamBus.publish(
+                                ChatStreamBus.Ev.Token(convId, genMsgId, ev.text)
+                            )
+                            persistThrottled()
+                        }
+                        is StreamHarness.Event.TagStart -> {
+                            synchronized(segLock) {
+                                finalSegs.add(ChatModels.ReplySegment(t = "pending", kind = ev.kind))
+                            }
+                            ChatStreamBus.publish(
+                                ChatStreamBus.Ev.TagOpen(convId, genMsgId, ev.id, ev.kind)
+                            )
+                        }
+                        is StreamHarness.Event.TagChunk -> {
+                            ChatStreamBus.publish(
+                                ChatStreamBus.Ev.TagChunk(convId, genMsgId, ev.id, ev.chars)
+                            )
+                        }
+                        is StreamHarness.Event.TagEnd -> handleTagEnd(
+                            this@coroutineScope,
+                            ctx, ev, convId, genMsgId, segLock,
+                            finalSegs, finalCards, finalImages,
+                            renderJobs, renderGate
+                        ) { runSnapshotSync(done = false) }
+                    }
+                }
+
+                ChatStreamBus.beginTurn(convId)
+                ChatStreamBus.publish(ChatStreamBus.Ev.Stage(convId, genMsgId, "Streaming…"))
+                updateStage(ctx, convId, genMsgId, "Streaming…")
+
+                try {
+                    val result = LlmEngine.chatTurnStreaming(
+                        ctx = ctx,
+                        convId = convId,
+                        systemPrompt = ChatEngine.SYSTEM_PROMPT,
+                        userChunk = ChatEngine.turnChunk(prompt),
+                        digestChunk = ChatEngine.digestChunk(history),
+                        onDelta = { delta -> harness.feed(delta) },
+                        shouldCancel = { ChatStreamBus.cancelRequested() }
+                    )
+                    cancelled = result.cancelled
+                    // EOF flush: held-back prose + unclosed-tag salvage — events
+                    // flow through the same collector above
+                    harness.close()
+                    finalizePending()
+                    renderJobs.joinAll()
+                } finally {
+                    ChatStreamBus.endTurn()
+                }
+                runSnapshotSync(done = true)
             }
 
-            // ── 5. persist the assistant turn ────────────────────────────────
+            // ── 5. persist the final assistant turn ──────────────────────────
+            val segsFinal: List<ChatModels.ReplySegment>
+            val cardsFinal: List<CardSanitizer.Card>
+            val imagesFinal: List<String>
+            synchronized(segLock) {
+                finalizePendingSegs(finalSegs)
+                segsFinal = finalSegs.toList()
+                cardsFinal = finalCards.toList()
+                imagesFinal = finalImages.toList()
+            }
             val convNow = ChatStore.load(ctx, convId) ?: conv
+            val replyText = segsFinal.filter { it.t == "text" }
+                .joinToString("\n\n") { it.v.trim() }
             val finalMsg = ChatModels.ChatMessage(
                 id = genMsgId,
                 role = ChatModels.Role.ASSISTANT,
                 text = replyText.ifBlank { "(the model returned only rich content)" },
-                cards = cards,
-                images = posterFiles,
+                cards = cardsFinal,
+                images = imagesFinal,
+                segments = segsFinal,
                 tsMs = System.currentTimeMillis(),
                 stage = ""
             )
-            // replace the pending placeholder (same id) with the final reply
             ChatStore.save(
                 ctx,
                 convNow.copy(
@@ -281,19 +419,23 @@ class ChatJobWorker(ctx: Context, params: WorkerParameters) :
                     )
                 )
             )
+            ChatStreamBus.publish(ChatStreamBus.Ev.Finished(convId, genMsgId, cancelled))
 
             HistoryStore.add(
                 ctx, "chat", "Chat: ${convNow.title}",
-                "turn answered on-device — Qwen2.5-1.5B${if (packed != null) " + GraphRAG" else ""}" +
-                    (if (cards.isNotEmpty()) ", ${cards.size} card(s)" else "") +
-                    (if (posterFiles.isNotEmpty()) ", ${posterFiles.size} image(s)" else ""),
-                posterFiles
+                "turn answered on-device — Qwen2.5-1.5B (streamed)" +
+                    (if (packed != null) " + GraphRAG" else "") +
+                    (if (cardsFinal.isNotEmpty()) ", ${cardsFinal.size} card(s)" else "") +
+                    (if (imagesFinal.isNotEmpty()) ", ${imagesFinal.size} image(s)" else "") +
+                    (if (cancelled) " · stopped by user" else ""),
+                imagesFinal
             )
             Notifications.done(ctx, Notifications.ID_CARDS, "Chat ready",
-                "Reply generated on-device")
+                if (cancelled) "Answer stopped — partial reply kept"
+                else "Reply generated on-device")
             Result.success(workDataOf(KEY_OUT to genMsgId.toString()))
         } catch (t: Throwable) {
-            LlmEngine.release("chat turn failed")
+            ChatStreamBus.endTurn()
             failVisibly(ctx, convId,
                 when {
                     t.message?.contains("MiniLM", true) == true -> t.message!!
@@ -302,6 +444,190 @@ class ChatJobWorker(ctx: Context, params: WorkerParameters) :
                 }
             )
             Result.failure()
+        }
+    }
+
+    /**
+     * Tag-body completion — parse (with JSON salvage for unclosed tags),
+     * update the ordered segments, publish to the UI and, for posters, kick
+     * off the PARALLEL PNG render while prose keeps streaming.
+     *
+     * All segment/list mutations happen under [segLock]; the in-flight
+     * render job re-locates its segment BY IDENTITY (indexes can shift when
+     * a later cards-array removes the pending slot).
+     */
+    private fun handleTagEnd(
+        scope: CoroutineScope,
+        ctx: Context,
+        ev: StreamHarness.Event.TagEnd,
+        convId: String,
+        genMsgId: Long,
+        segLock: Any,
+        finalSegs: ArrayList<ChatModels.ReplySegment>,
+        finalCards: ArrayList<CardSanitizer.Card>,
+        finalImages: ArrayList<String>,
+        renderJobs: MutableList<Job>,
+        renderGate: Semaphore,
+        onSegsChanged: () -> Unit
+    ) {
+        val body = ev.body.trim()
+        val json = ChatTags.firstJsonObject(body)
+            ?: StreamHarness.salvageJson(body)?.let { ChatTags.firstJsonObject(it) }
+        val bus = ChatStreamBus
+
+        /** The pending placeholder segment this TagEnd belongs to. */
+        val pendingSeg: ChatModels.ReplySegment? = synchronized(segLock) {
+            finalSegs.firstOrNull { it.t == "pending" }
+        }
+
+        fun locate(seg: ChatModels.ReplySegment?): Int =
+            if (seg == null) -1 else finalSegs.indexOfFirst { it === seg }
+
+        when (ev.kind) {
+            "poster" -> {
+                if (json == null) {
+                    synchronized(segLock) {
+                        val idx = locate(pendingSeg)
+                        if (idx >= 0) finalSegs[idx] = ChatModels.ReplySegment(t = "text", v = body)
+                    }
+                    bus.publish(
+                        ChatStreamBus.Ev.TagDone(convId, genMsgId, ev.id, "poster", null, null, body)
+                    )
+                    onSegsChanged()
+                    return
+                }
+                val spec = ChatTags.parsePoster(json)
+                bus.publish(
+                    ChatStreamBus.Ev.TagDone(convId, genMsgId, ev.id, "poster", null, spec, null)
+                )
+                // PARALLEL RENDER — the prose keeps streaming while WebView draws
+                renderJobs += scope.launch(Dispatchers.IO) {
+                    renderGate.withPermit {
+                        try {
+                            val html = ChatTags.posterHtml(spec)
+                            val bmp = HtmlRenderer.render(ctx, html, 1080)
+                            val f = File(
+                                Outputs.outputsDir(ctx),
+                                Outputs.uniqueName("chat-poster", "png")
+                            )
+                            f.outputStream().use {
+                                bmp.compress(Bitmap.CompressFormat.PNG, 95, it)
+                            }
+                            Outputs.publishToDownloads(ctx, f, "image/png")
+                            bmp.recycle()
+                            synchronized(segLock) {
+                                val idx = locate(pendingSeg)
+                                if (idx >= 0) {
+                                    finalSegs[idx] = ChatModels.ReplySegment(
+                                        t = "poster", image = f.absolutePath
+                                    )
+                                } else {
+                                    finalSegs.add(
+                                        ChatModels.ReplySegment(t = "poster", image = f.absolutePath)
+                                    )
+                                }
+                                finalImages.add(f.absolutePath)
+                            }
+                            bus.publish(
+                                ChatStreamBus.Ev.TagImage(convId, genMsgId, ev.id, f.absolutePath)
+                            )
+                            onSegsChanged()
+                        } catch (t: Throwable) {
+                            synchronized(segLock) {
+                                val idx = locate(pendingSeg)
+                                if (idx >= 0) {
+                                    finalSegs[idx] = ChatModels.ReplySegment(
+                                        t = "text", v = "(poster render failed: ${t.message})"
+                                    )
+                                }
+                            }
+                            bus.publish(
+                                ChatStreamBus.Ev.TagDone(
+                                    convId, genMsgId, ev.id, "poster",
+                                    null, null, "(poster render failed)"
+                                )
+                            )
+                            onSegsChanged()
+                        }
+                    }
+                }
+            }
+            "card", "cards" -> {
+                synchronized(segLock) {
+                    val idx = locate(pendingSeg)
+                    if (json == null) {
+                        if (idx >= 0) finalSegs[idx] = ChatModels.ReplySegment(t = "text", v = body)
+                        bus.publish(
+                            ChatStreamBus.Ev.TagDone(convId, genMsgId, ev.id, ev.kind, null, null, body)
+                        )
+                    } else if (ev.kind == "card") {
+                        val c = CardSanitizer.sanitize(json)
+                        if (c != null) {
+                            finalCards.add(c)
+                            if (idx >= 0) {
+                                finalSegs[idx] = ChatModels.ReplySegment(
+                                    t = "card", cardIndex = finalCards.size - 1
+                                )
+                            } else {
+                                finalSegs.add(
+                                    ChatModels.ReplySegment(
+                                        t = "card", cardIndex = finalCards.size - 1
+                                    )
+                                )
+                            }
+                            bus.publish(
+                                ChatStreamBus.Ev.TagDone(convId, genMsgId, ev.id, "card", c, null, null)
+                            )
+                        } else {
+                            if (idx >= 0) finalSegs[idx] =
+                                ChatModels.ReplySegment(t = "text", v = body)
+                            bus.publish(
+                                ChatStreamBus.Ev.TagDone(
+                                    convId, genMsgId, ev.id, "card", null, null, body
+                                )
+                            )
+                        }
+                    } else {
+                        val cs = CardSanitizer.parseCards(json.toString())
+                        if (cs.isNotEmpty()) {
+                            if (idx >= 0 && finalSegs[idx].t == "pending") finalSegs.removeAt(idx)
+                            for (c in cs) {
+                                finalCards.add(c)
+                                finalSegs.add(
+                                    ChatModels.ReplySegment(
+                                        t = "card", cardIndex = finalCards.size - 1
+                                    )
+                                )
+                            }
+                            bus.publish(
+                                ChatStreamBus.Ev.TagDone(
+                                    convId, genMsgId, ev.id, "cards", cs.first(), null, null
+                                )
+                            )
+                        } else {
+                            if (idx >= 0) finalSegs[idx] =
+                                ChatModels.ReplySegment(t = "text", v = body)
+                            bus.publish(
+                                ChatStreamBus.Ev.TagDone(
+                                    convId, genMsgId, ev.id, "cards", null, null, body
+                                )
+                            )
+                        }
+                    }
+                }
+                onSegsChanged()
+            }
+        }
+    }
+
+    private fun finalizePendingSegs(segs: ArrayList<ChatModels.ReplySegment>) {
+        for (i in segs.indices) {
+            if (segs[i].t == "pending") {
+                segs[i] = ChatModels.ReplySegment(
+                    t = "text",
+                    v = "(a " + segs[i].kind + " was still being written when this answer stopped)"
+                )
+            }
         }
     }
 

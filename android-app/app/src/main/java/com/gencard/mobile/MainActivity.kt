@@ -32,6 +32,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.gencard.mobile.chat.ChatStreamBus
 import com.gencard.mobile.work.CardsJobWorker
 import com.gencard.mobile.work.ChatJobWorker
 import com.gencard.mobile.work.CreateJobWorker
@@ -128,6 +129,26 @@ class MainActivity : AppCompatActivity() {
     private var pickedChatName: String = ""
     private val chatConvIds = mutableListOf<String>()
 
+    /** Stop button — visible only while a reply is streaming. */
+    private lateinit var btnChatStop: Button
+
+    /** Throttled autoscroll while tokens arrive. */
+    private var lastChatAutoscroll = 0L
+
+    /**
+     * Live streaming bubble registry: msgId → the views the token stream
+     * updates in place (no full re-render per token). Populated by
+     * [renderChat] for pending messages, used by [handleStreamEvent].
+     */
+    private class LiveBubble(
+        val bubble: LinearLayout,
+        var stageV: TextView?,
+        var textV: TextView?,
+        val tagViews: MutableMap<Int, View> = mutableMapOf()
+    )
+
+    private val liveBubbles = mutableMapOf<Long, LiveBubble>()
+
     private val pickChat =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
@@ -210,6 +231,18 @@ class MainActivity : AppCompatActivity() {
             }
         refreshConvSpinner()
         renderChat()
+
+        // LIVE STREAMING: tokens flow from the worker through ChatStreamBus —
+        // the bubble updates in place; placeholders swap for cards/images as
+        // the tag bodies complete; posters render in parallel and pop in.
+        lifecycleScope.launch {
+            ChatStreamBus.generatingConv.collect { g ->
+                btnChatStop.visibility = if (g != null) View.VISIBLE else View.GONE
+            }
+        }
+        lifecycleScope.launch {
+            ChatStreamBus.events.collect { ev -> handleStreamEvent(ev) }
+        }
 
         // Prefill a tiny working example so first-run users can just press the button.
         etContent.setText(
@@ -476,6 +509,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btn_chat_new).setOnClickListener {
             val conv = com.gencard.mobile.chat.ChatStore.newConversation()
             com.gencard.mobile.chat.ChatStore.save(this, conv)
+            currentConv?.id?.let { LlmEngine.dropSession(it) } // free the old KV session
             currentConv = conv
             pickedChat = null; pickedChatName = ""
             tvChatDoc.text = "No file attached"
@@ -483,6 +517,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btn_chat_delete).setOnClickListener {
             val conv = currentConv ?: return@setOnClickListener
+            LlmEngine.dropSession(conv.id)
             com.gencard.mobile.chat.ChatStore.delete(this, conv.id)
             currentConv = com.gencard.mobile.chat.ChatStore.newConversation().also {
                 com.gencard.mobile.chat.ChatStore.save(this, it)
@@ -504,6 +539,11 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btn_chat_send).setOnClickListener {
             sendChatMessage()
+        }
+        btnChatStop = findViewById(R.id.btn_chat_stop)
+        btnChatStop.setOnClickListener {
+            ChatStreamBus.requestCancel()
+            tvChatStatus.text = "Stopping — keeping what has already been written…"
         }
     }
 
@@ -556,7 +596,10 @@ class MainActivity : AppCompatActivity() {
         etChat.setText("")
         pickedChat = null; pickedChatName = ""
         tvChatDoc.text = "No file attached"
-        tvChatStatus.text = "Turn queued — parsing / indexing / generation run in the background"
+        tvChatStatus.text = if (ChatStreamBus.generatingConv.value != null)
+            "Queued — runs right after the current answer finishes"
+        else
+            "Turn queued — parsing / indexing / generation run in the background"
         renderChat()
         refreshConvSpinner()
     }
@@ -564,6 +607,7 @@ class MainActivity : AppCompatActivity() {
     /** Rebuilds the message list from the persisted conversation. */
     private fun renderChat() {
         llChatMessages.removeAllViews()
+        liveBubbles.clear()
         val conv = currentConv
         if (conv == null || conv.messages.isEmpty()) {
             llChatMessages.addView(chatWelcomeView())
@@ -634,27 +678,185 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-    private fun assistantBubble(m: com.gencard.mobile.chat.ChatModels.ChatMessage): View =
-        bubbleFrame(fromUser = false).apply {
-            if (m.isPending) {
-                addView(TextView(this@MainActivity).apply {
-                    text = m.stage + " …"
-                    textSize = 13f
-                    setTextColor(0xFF64748B.toInt())
-                })
-                return@apply
+    private fun assistantBubble(m: com.gencard.mobile.chat.ChatModels.ChatMessage): View {
+        val frame = bubbleFrame(fromUser = false)
+        var stageV: TextView? = null
+        if (m.isPending) {
+            stageV = TextView(this).apply {
+                text = m.stage + " …"
+                textSize = 13f
+                setTextColor(0xFF64748B.toInt())
             }
-            if (m.text.isNotBlank()) {
-                addView(TextView(this@MainActivity).apply {
-                    text = m.text
-                    textSize = 14f
-                    setTextColor(ContextCompat.getColor(context, R.color.ink))
-                    setTextIsSelectable(true)
-                })
-            }
-            for (card in m.cards) addView(chatCardView(card))
-            for (img in m.images) addView(chatImageView(img))
+            frame.addView(stageV)
         }
+
+        var lastTextV: TextView? = null
+        if (m.segments.isNotEmpty()) {
+            // ORDERED RENDER — the reply layout exactly as the model emitted it
+            for (seg in m.segments) {
+                when (seg.t) {
+                    "text" -> if (seg.v.isNotBlank()) {
+                        val tv = proseView(seg.v)
+                        frame.addView(tv)
+                        lastTextV = tv
+                    }
+                    "card" -> {
+                        val c = m.cards.getOrNull(seg.cardIndex)
+                        if (c != null) frame.addView(chatCardView(c))
+                    }
+                    "poster" -> if (seg.image.isNotBlank()) frame.addView(chatImageView(seg.image))
+                    "pending" -> frame.addView(
+                        tagChipView(seg.kind, "Receiving " +
+                            (if (seg.kind == "poster") "poster" else "card") + "…")
+                    )
+                }
+            }
+            // nothing visible at all (fresh stream) → an (empty) prose view the
+            // token stream can append into
+            if (lastTextV == null && m.segments.none { it.t != "text" }) {
+                val tv = proseView("")
+                frame.addView(tv)
+                lastTextV = tv
+            }
+        } else {
+            // legacy flat layout (old conversations without segments)
+            if (m.text.isNotBlank() && !m.isPending) {
+                val tv = proseView(m.text)
+                frame.addView(tv)
+                lastTextV = tv
+            }
+            for (card in m.cards) frame.addView(chatCardView(card))
+            for (img in m.images) frame.addView(chatImageView(img))
+        }
+
+        if (m.isPending) {
+            liveBubbles[m.id] = LiveBubble(frame, stageV, lastTextV)
+        }
+        return frame
+    }
+
+    /** Selectable prose text inside an assistant bubble. */
+    private fun proseView(text: String): TextView = TextView(this).apply {
+        text = text
+        textSize = 14f
+        setTextColor(ContextCompat.getColor(context, R.color.ink))
+        setTextIsSelectable(true)
+    }
+
+    /** Placeholder chip shown while a card/poster tag body streams in. */
+    private fun tagChipView(kind: String, text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        setTextColor(0xFF475569.toInt())
+        setPadding(dp(10), dp(7), dp(10), dp(7))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, dp(8), 0, 0) }
+        background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            setColor(0xFFF1F5F9.toInt())
+            setStroke(dp(1), 0xFFCBD5E1.toInt())
+        }
+        tag = kind
+    }
+
+    // ── LIVE STREAM EVENTS (worker → UI, token granularity) ─────────────
+
+    private fun handleStreamEvent(ev: ChatStreamBus.Ev) {
+        if (ev.convId != currentConv?.id) return
+        when (ev) {
+            is ChatStreamBus.Ev.Stage -> {
+                val live = ensureLive(ev.msgId) ?: return
+                live.stageV?.visibility = View.VISIBLE
+                live.stageV?.text = ev.stage + " …"
+            }
+            is ChatStreamBus.Ev.Token -> {
+                val live = ensureLive(ev.msgId) ?: return
+                live.stageV?.visibility = View.GONE
+                if (live.textV == null) {
+                    val tv = proseView("")
+                    live.bubble.addView(tv)
+                    live.textV = tv
+                }
+                live.textV?.append(ev.delta)
+                maybeAutoscroll()
+            }
+            is ChatStreamBus.Ev.TagOpen -> {
+                val live = ensureLive(ev.msgId) ?: return
+                live.stageV?.visibility = View.GONE
+                // a placeholder chip goes AFTER the currently streaming prose;
+                // the prose view is "closed" — the next text token opens a new one
+                val chip = tagChipView(ev.kind,
+                    "Receiving " + (if (ev.kind == "poster") "poster" else "card") + "…")
+                live.bubble.addView(chip)
+                live.tagViews[ev.tagId] = chip
+                live.textV = null
+                maybeAutoscroll()
+            }
+            is ChatStreamBus.Ev.TagChunk -> {
+                val v = liveBubbles[ev.msgId]?.tagViews?.get(ev.tagId) as? TextView ?: return
+                v.text = "Chunking " + (if (ev.kind == "poster") "poster" else "card") +
+                    "… ${ev.chars} chars"
+            }
+            is ChatStreamBus.Ev.TagDone -> {
+                val live = liveBubbles[ev.msgId] ?: return
+                val chip = live.tagViews.remove(ev.tagId)
+                val idx = if (chip != null) live.bubble.indexOfChild(chip) else -1
+                when {
+                    ev.card != null -> {
+                        if (chip != null) live.bubble.removeView(chip)
+                        val cv = chatCardView(ev.card)
+                        if (idx >= 0) live.bubble.addView(cv, idx) else live.bubble.addView(cv)
+                        maybeAutoscroll()
+                    }
+                    ev.spec != null -> {
+                        (chip as? TextView)?.text = "Rendering image…"
+                    }
+                    ev.failedBody != null -> {
+                        if (chip != null) live.bubble.removeView(chip)
+                        val tv = proseView(ev.failedBody)
+                        if (idx >= 0) live.bubble.addView(tv, idx) else live.bubble.addView(tv)
+                    }
+                }
+            }
+            is ChatStreamBus.Ev.TagImage -> {
+                val live = liveBubbles[ev.msgId] ?: return
+                val chip = live.tagViews.remove(ev.tagId)
+                val idx = if (chip != null) live.bubble.indexOfChild(chip) else -1
+                if (chip != null) live.bubble.removeView(chip)
+                val iv = chatImageView(ev.path)
+                if (idx >= 0) live.bubble.addView(iv, idx) else live.bubble.addView(iv)
+                maybeAutoscroll()
+            }
+            is ChatStreamBus.Ev.Finished -> {
+                liveBubbles.clear()
+                currentConv = currentConv?.id?.let {
+                    com.gencard.mobile.chat.ChatStore.load(this, it)
+                } ?: currentConv
+                renderChat()
+                if (ev.cancelled) {
+                    tvChatStatus.text = "Answer stopped — partial reply kept. Ask your next question."
+                }
+            }
+        }
+    }
+
+    /** The live bubble for [msgId] — re-rendering the chat if it went away. */
+    private fun ensureLive(msgId: Long): LiveBubble? {
+        liveBubbles[msgId]?.let { return it }
+        currentConv = currentConv?.id?.let {
+            com.gencard.mobile.chat.ChatStore.load(this, it)
+        } ?: currentConv
+        renderChat()
+        return liveBubbles[msgId]
+    }
+
+    private fun maybeAutoscroll() {
+        val now = System.currentTimeMillis()
+        if (now - lastChatAutoscroll < 250) return
+        lastChatAutoscroll = now
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+    }
 
     /** Native rendered study card (same palette as the web app / PDF sheets). */
     private fun chatCardView(c: CardSanitizer.Card): View {

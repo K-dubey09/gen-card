@@ -63,9 +63,10 @@ else
 fi
 
 # ── 2. behaviour tests (pure chat logic, no framework) ────────────────────
-echo "── [2/4] behaviour tests (chat pipeline) ──"
+echo "── [2/5] behaviour tests (chat pipeline) ──"
 TESTOUT=$("$KOTLINC" "$HERE/tests/VerifyChatLogic.kt" \
   "$APP/com/gencard/mobile/CardSanitizer.kt" \
+  "$APP/com/gencard/mobile/chat/StreamHarness.kt" \
   "$APP/com/gencard/mobile/chat/ChatModels.kt" \
   "$APP/com/gencard/mobile/chat/ChatTags.kt" \
   "$APP/com/gencard/mobile/chat/OcrRouter.kt" \
@@ -88,7 +89,7 @@ else
 fi
 
 # ── 3. behaviour tests (FAST GraphRAG build — SLM-free pipeline) ──────────
-echo "── [3/4] behaviour tests (fast GraphRAG) ──"
+echo "── [3/5] behaviour tests (fast GraphRAG) ──"
 GROUT=$("$KOTLINC" "$HERE/tests/VerifyLightGraph.kt" \
   "$APP/com/gencard/mobile/graphrag/LightExtractor.kt" \
   "$APP/com/gencard/mobile/graphrag/CommunityBuilder.kt" \
@@ -107,8 +108,27 @@ else
     VerifyLightGraphKt || FAILED=1
 fi
 
-# ── 4. structural guards — the fast path must stay SLM-free ────────────
-echo "── [4/4] structural guards ──"
+# ── 4. behaviour tests (STREAMING pipeline — tag harness + segments) ──
+echo "── [4/5] behaviour tests (streaming pipeline) ──"
+STROUT=$("$KOTLINC" "$HERE/tests/VerifyStream.kt" \
+  "$APP/com/gencard/mobile/CardSanitizer.kt" \
+  "$APP/com/gencard/mobile/chat/StreamHarness.kt" \
+  "$APP/com/gencard/mobile/chat/ChatModels.kt" \
+  "$APP/com/gencard/mobile/chat/ChatTags.kt" \
+  "$APP/com/gencard/mobile/chat/ChatEngine.kt" \
+  -cp "$JSON_JAR" -d "$CACHE/stream-test-classes" 2>&1)
+if echo "$STROUT" | grep -q "error: "; then
+  echo "$STROUT" | grep "error: " | head -20
+  echo "STREAM TEST COMPILE: FAILED"
+  FAILED=1
+else
+  KLIB3="$(cd "$(dirname "$KOTLINC")/.." && pwd)/lib/kotlin-stdlib.jar"
+  java -cp "$CACHE/stream-test-classes:$JSON_JAR:$KLIB3" \
+    VerifyStreamKt || FAILED=1
+fi
+
+# ── 5. structural guards — the fast path must stay SLM-free ────────────
+echo "── [5/5] structural guards ──"
 if grep -rn "LlmEngine" "$APP/com/gencard/mobile/graphrag/" >/dev/null 2>&1; then
   echo "GUARD FAILED: SLM referenced inside graphrag/ (GraphRAG build must stay SLM-free):"
   grep -rn "LlmEngine" "$APP/com/gencard/mobile/graphrag/"

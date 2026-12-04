@@ -16,13 +16,18 @@ import org.json.JSONObject
  *     produce fragile full-HTML).
  *
  * Parsing is LENIENT on purpose — small models:
- *   - forget to close tags → we close at the next open tag / end of text,
+ *   - forget to close tags → the StreamHarness closes at end-of-stream and
+ *     SALVAGES the JSON (balanced-brace completion) — a card cut off by the
+ *     token budget still renders instead of dumping raw JSON in the chat,
+ *   - split tags across token boundaries → the streaming state machine
+ *     reassembles them ("<ca" + "rd>{…}"),
  *   - wrap tags in markdown fences / prose → we scan for the tags anywhere,
  *   - emit bare {"cards":[…]} JSON → still parsed as cards (compat),
  *   - emit an invalid card JSON → kept as TEXT (content is never dropped
  *     silently; the user sees what the model actually said).
  *
- * Pure functions only — unit-tested on the JVM (tests/VerifyChatLogic.kt).
+ * The SAME machine parses both the live token stream and the final reply —
+ * see [StreamHarness]. Pure functions only — unit-tested on the JVM.
  */
 object ChatTags {
 
@@ -64,45 +69,56 @@ object ChatTags {
     }
 
     /**
-     * Split a raw SLM reply into ordered [Segment]s.
+     * Split a raw SLM reply into ordered [Segment]s — single-shot parse of a
+     * COMPLETE reply, driven by [StreamHarness] (the same machine the live
+     * token stream uses, so streamed and persisted replies always agree).
+     * Unclosed tags are finalized by the harness and their bodies salvaged.
      * Unknown/malformed tag bodies degrade to text — never lost content.
      */
     fun parseReply(raw: String): List<Segment> {
         val out = ArrayList<Segment>()
         if (raw.isBlank()) return out
 
-        val rx = Regex("<(card|cards|poster)\\s*>([\\s\\S]*?)</\\1\\s*>", RegexOption.IGNORE_CASE)
-        var last = 0
-        for (m in rx.findAll(raw)) {
-            // text before the tag
-            val before = raw.substring(last, m.range.first).trim()
-            if (before.isNotEmpty()) out.addAll(looseJsonCards(before))
-            val tag = m.groupValues[1].lowercase()
-            val body = m.groupValues[2].trim()
-            when (tag) {
-                "poster" -> {
-                    val json = firstJsonObject(body)
-                    if (json != null) out.add(Segment.PosterSeg(parsePoster(json), body))
-                    else out.add(Segment.Text(stripFences(body)))
-                }
-                "card", "cards" -> {
-                    val json = firstJsonObject(body)
-                    if (json != null) {
-                        if (tag == "card") {
-                            val c = CardSanitizer.sanitize(json)
-                            if (c != null) out.add(Segment.CardSeg(c)) else out.add(Segment.Text(stripFences(body)))
-                        } else {
-                            val cards = CardSanitizer.parseCards(json.toString())
-                            if (cards.isNotEmpty()) cards.forEach { out.add(Segment.CardSeg(it)) }
+        val texts = StringBuilder()
+        fun flushText() {
+            val t = texts.toString().trim()
+            if (t.isNotEmpty()) out.addAll(looseJsonCards(t))
+            texts.setLength(0)
+        }
+
+        StreamHarness.parseReplyEvents(raw) { ev ->
+            when (ev) {
+                is StreamHarness.Event.TextDelta -> texts.append(ev.text)
+                is StreamHarness.Event.TagStart -> flushText()
+                is StreamHarness.Event.TagChunk -> Unit // single-shot: no progress needed
+                is StreamHarness.Event.TagEnd -> {
+                    val body = ev.body.trim()
+                    when (ev.kind) {
+                        "poster" -> {
+                            val json = firstJsonObject(body)
+                                ?: StreamHarness.salvageJson(body)?.let { firstJsonObject(it) }
+                            if (json != null) out.add(Segment.PosterSeg(parsePoster(json), body))
                             else out.add(Segment.Text(stripFences(body)))
                         }
-                    } else out.add(Segment.Text(stripFences(body)))
+                        "card", "cards" -> {
+                            val json = firstJsonObject(body)
+                                ?: StreamHarness.salvageJson(body)?.let { firstJsonObject(it) }
+                            if (json != null) {
+                                if (ev.kind == "card") {
+                                    val c = CardSanitizer.sanitize(json)
+                                    if (c != null) out.add(Segment.CardSeg(c)) else out.add(Segment.Text(stripFences(body)))
+                                } else {
+                                    val cards = CardSanitizer.parseCards(json.toString())
+                                    if (cards.isNotEmpty()) cards.forEach { out.add(Segment.CardSeg(it)) }
+                                    else out.add(Segment.Text(stripFences(body)))
+                                }
+                            } else out.add(Segment.Text(stripFences(body)))
+                        }
+                    }
                 }
             }
-            last = m.range.last + 1
         }
-        val tail = raw.substring(last).trim()
-        if (tail.isNotEmpty()) out.addAll(looseJsonCards(tail))
+        flushText()
         return out
     }
 

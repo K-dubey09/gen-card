@@ -1,8 +1,24 @@
 package com.google.mediapipe.tasks.genai.llminference
 
 import android.content.Context
+import java.util.concurrent.Executor
 
 // ── Minimal MediaPipe GenAI stubs (compile-check only, NOT shipped) ──────
+// Mirrors the REAL tasks-genai 0.10.24 API surface that LlmEngine.kt uses
+// (verified by reflecting the actual AAR): persistent KV sessions via
+// addQueryChunk, streamed generation via generateResponseAsync(ProgressListener),
+// cooperative cancellation via cancelGenerateResponseAsync, budget checks via
+// sizeInTokens.
+
+fun interface ProgressListener<T> {
+    fun run(partial: T, done: Boolean)
+}
+
+/** Stand-in for com.google.common.util.concurrent.ListenableFuture<String>. */
+class StubListenableFuture {
+    fun addListener(r: Runnable, e: Executor) {}
+    fun get(): String = ""
+}
 
 class LlmInference private constructor() {
     enum class Backend { CPU, GPU }
@@ -45,6 +61,10 @@ class LlmInferenceSession private constructor() {
     }
 
     fun addQueryChunk(text: String) {}
+    fun sizeInTokens(text: String): Int = text.length / 4
     fun generateResponse(): String = ""
+    fun generateResponseAsync(listener: ProgressListener<String>): StubListenableFuture =
+        StubListenableFuture()
+    fun cancelGenerateResponseAsync() {}
     fun close() {}
 }
