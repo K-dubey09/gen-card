@@ -97,6 +97,7 @@ object ModelStore {
     private const val PREFS = "model_status"
     private const val KEY_STATUS = "status_json"   // code → {"state":…, "msg":…}
     private const val KEY_SIZES = "remote_json"    // code → known remote bytes
+    private const val KEY_BUNDLE_SIZES = "bundle_sizes_json" // "<bundle>/<file>" → verified bytes
 
     enum class DlState { QUEUED, DOWNLOADING, PAUSED, FAILED }
 
@@ -138,6 +139,44 @@ object ModelStore {
         val obj = JSONObject(p.getString(KEY_SIZES, "{}") ?: "{}")
         val v = obj.optLong(code, -1L)
         return if (v > 0) v else null
+    }
+
+    // ── runtime size overrides (upstream files can change) ────────────────
+    //
+    // The catalog's byte counts are build-time constants. HuggingFace can
+    // re-publish a model file (it happened to MiniLM's model.onnx: the file
+    // changed by 1,400 bytes), after which a strict "== catalog size" check
+    // would fail FOREVER even for a perfect download. When the downloader
+    // completes a file whose server-verified size differs from the catalog,
+    // it stores the verified size here and every check (isComplete, repair,
+    // progress) then uses the live value — the card self-heals instead of
+    // getting bricked by a stale constant.
+
+    /** Server-verified size for <bundleCode>/<relPath>, or 0 when not overridden. */
+    fun bundleSizeOverride(ctx: Context, bundleCode: String, relPath: String): Long {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val obj = JSONObject(p.getString(KEY_BUNDLE_SIZES, "{}") ?: "{}")
+        return obj.optLong("$bundleCode/$relPath", 0L)
+    }
+
+    /** Persist a server-verified size (called after a clean download). */
+    fun setBundleSizeOverride(ctx: Context, bundleCode: String, relPath: String, bytes: Long) {
+        if (bytes <= 0) return
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val obj = JSONObject(p.getString(KEY_BUNDLE_SIZES, "{}") ?: "{}")
+        obj.put("$bundleCode/$relPath", bytes)
+        p.edit().putString(KEY_BUNDLE_SIZES, obj.toString()).apply()
+    }
+
+    /** Drop overrides of one bundle (used by Delete so checks reset to catalog). */
+    fun clearBundleSizeOverrides(ctx: Context, bundleCode: String) {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val obj = JSONObject(p.getString(KEY_BUNDLE_SIZES, "{}") ?: "{}")
+        val keys = mutableListOf<String>()
+        val it0 = obj.keys()
+        while (it0.hasNext()) { val k = it0.next(); if (k.startsWith("$bundleCode/")) keys.add(k) }
+        keys.forEach { obj.remove(it) }
+        p.edit().putString(KEY_BUNDLE_SIZES, obj.toString()).apply()
     }
 
     // ── .part helpers (pause / resume support) ───────────────────────────
@@ -188,13 +227,34 @@ object ModelStore {
             c.requestMethod = "HEAD"
             c.connectTimeout = 8000
             c.readTimeout = 8000
+            c.setRequestProperty("User-Agent", "GenCard-Mobile/1.0 (Android; model-downloader)")
             val len = c.contentLengthLong
             c.disconnect()
-            if (len > 0) len else null
+            if (len > 0) len else remoteSizeByRange(url)
         } catch (e: Exception) {
             Log.w(TAG, "HEAD ${url.substringAfterLast('/')}: ${e.message}")
-            null
+            remoteSizeByRange(url)
         }
+    }
+
+    /**
+     * Fallback size probe: a 1-byte Range GET. CDNs that refuse HEAD or
+     * redirect with signed URLs (HuggingFace's xet bridge) still answer with
+     * `content-range: bytes 0-0/<TOTAL>`, which gives the true remote size.
+     */
+    private fun remoteSizeByRange(url: String): Long? = try {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 8000
+        c.readTimeout = 8000
+        c.setRequestProperty("User-Agent", "GenCard-Mobile/1.0 (Android; model-downloader)")
+        c.setRequestProperty("Range", "bytes=0-0")
+        val total = Regex("bytes\\s+0-0/(\\d+)", RegexOption.IGNORE_CASE)
+            .find(c.getHeaderField("Content-Range") ?: "")?.groupValues?.get(1)?.toLongOrNull()
+        c.disconnect()
+        total
+    } catch (e: Exception) {
+        Log.w(TAG, "range-probe ${url.substringAfterLast('/')}: ${e.message}")
+        null
     }
 
     private const val TAG = "ModelStore"

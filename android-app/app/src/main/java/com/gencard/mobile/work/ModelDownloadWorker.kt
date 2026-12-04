@@ -150,25 +150,27 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) :
             var done = 0L
             val total = bundle.totalBytes
             var lastNotifiedPct = -1
+            var sizeDrift = false
 
             for (f in bundle.files) {
                 val target = ModelCatalog.fileFor(ctx, bundle, f)
-                if (target.exists() && (f.expectedBytes <= 0 || target.length() == f.expectedBytes)) {
+                val expectedNow = ModelCatalog.effectiveBytes(ctx, bundle, f)
+                if (target.exists() && (expectedNow <= 0 || target.length() == expectedNow)) {
                     done += target.length()
                     continue
                 }
                 val part = File(target.parentFile, target.name + ".part")
                 // Resume: keep a partial .part from a previous paused run.
-                var already = if (part.exists() && f.expectedBytes > 0 && part.length() < f.expectedBytes) {
+                var already = if (part.exists() && expectedNow > 0 && part.length() < expectedNow) {
                     part.length()
-                } else if (part.exists() && f.expectedBytes <= 0 && part.length() > 0) {
+                } else if (part.exists() && expectedNow <= 0 && part.length() > 0) {
                     part.length()
                 } else {
                     if (part.exists()) part.delete()
                     0L
                 }
 
-                fetchWithRetries(f.url, part, f.relPath) { read, fileTotal ->
+                val verified = fetchWithRetries(f.url, part, f.relPath) { read, fileTotal ->
                     val fileDone = already + read
                     val overall = done + fileDone
                     val pct = when {
@@ -194,14 +196,19 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) :
                     }
                 }
 
-                // Verify, then atomic swap.
-                if (f.expectedBytes > 0 && part.length() != f.expectedBytes) {
-                    part.delete()
-                    throw IOException("${f.relPath}: size mismatch (${part.length()} ≠ ${f.expectedBytes})")
-                }
-                if (part.length() < 256L) {
-                    part.delete()
-                    throw IOException("${f.relPath}: source returned an error page")
+                // Verify, then atomic swap (decision table in
+                // [verifyDownloadedSize] below — unit-tested).
+                when (val v = verifyDownloadedSize(part.length(), expectedNow, verified)) {
+                    is SizeVerdict.Reject -> {
+                        part.delete()
+                        throw IOException("${f.relPath}: ${v.reason}")
+                    }
+                    is SizeVerdict.Accept -> {
+                        if (v.overrideToPersist != null) {
+                            ModelStore.setBundleSizeOverride(ctx, bundle.code, f.relPath, v.overrideToPersist)
+                            if (v.drift) sizeDrift = true
+                        }
+                    }
                 }
                 if (target.exists()) target.delete()
                 if (!part.renameTo(target)) {
@@ -223,7 +230,8 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) :
             HistoryStore.add(
                 ctx, "model", "Model downloaded: ${bundle.label}",
                 "${ModelStore.sizeMb(ModelCatalog.storedBytes(ctx, bundle))} in filesDir/${bundle.dirName}/ " +
-                    "(local storage; loaded into RAM only while jobs run)",
+                    "(local storage; loaded into RAM only while jobs run)" +
+                    (if (sizeDrift) " — upstream file sizes changed; server-verified sizes accepted" else ""),
                 emptyList()
             )
         }
@@ -304,19 +312,23 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) :
      * failure. Back-off grows per attempt; rate limiting (HTTP 429/503)
      * waits much longer, which is what finally makes the big HuggingFace
      * files succeed on mobile networks.
+     *
+     * Returns the SERVER-VERIFIED byte count of the completed file (the
+     * server's content-length when it confirms the transfer end-to-end, else
+     * the EOF count), or 0 when the size could not be established. Callers
+     * use it to accept legitimately drifted upstream files.
      */
     private suspend fun fetchWithRetries(
         url: String,
         part: File,
         name: String,
         onBytes: suspend (read: Long, fileTotal: Long?) -> Unit
-    ) {
+    ): Long {
         var attempt = 0
         while (true) {
             attempt++
             try {
-                fetchToFile(url, part, onBytes)
-                return
+                return fetchToFile(url, part, onBytes)
             } catch (p: PausedException) {
                 throw p
             } catch (r: RateLimitedException) {
@@ -352,15 +364,22 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) :
      * Streams one HTTP resource into [part] (resume via Range header),
      * following redirects manually (HuggingFace bounces to its CDN) and
      * checking for Pause/Cancel between chunks.
+     *
+     * Returns the verified byte count: the server content-length when the
+     * transfer matches it end-to-end, else the number of bytes at EOF.
+     * An empty 2xx body or a short transfer is a retryable failure — a
+     * silent 0-byte "success" is what used to surface later as the
+     * confusing "size mismatch (0 ≠ …)" error.
      */
     private suspend fun fetchToFile(
         url: String,
         part: File,
         onBytes: suspend (read: Long, fileTotal: Long?) -> Unit
-    ) {
+    ): Long {
         var current = url
         var resumeFrom = if (part.exists()) part.length() else 0L
         var hop = 0
+        var rangeRestarted = false
         while (true) {
             val conn = URL(current).openConnection() as HttpURLConnection
             try {
@@ -381,6 +400,16 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) :
                         // resumeFrom stays — the CDN honours the same Range
                         continue
                     }
+                    rc == 416 && resumeFrom > 0 -> {
+                        // Stale/oversized .part (server says the stored range
+                        // is unsatisfiable): drop it and restart ONCE. A second
+                        // 416 means something is genuinely wrong upstream.
+                        if (rangeRestarted) throw IOException("HTTP 416 — stored part cannot be resumed")
+                        rangeRestarted = true
+                        FileOutputStream(part, false).use { /* truncate */ }
+                        resumeFrom = 0L
+                        continue
+                    }
                     rc == 429 || rc == 503 -> throw RateLimitedException(
                         conn.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
                     )
@@ -395,10 +424,10 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) :
                             rc == 206 -> resumeFrom + conn.contentLengthLong
                             else -> conn.contentLengthLong.takeIf { it > 0 }
                         }
+                        var read = 0L
                         conn.inputStream.use { input ->
                             FileOutputStream(part, resuming).use { out ->
                                 val buf = ByteArray(64 * 1024)
-                                var read = 0L
                                 var lastEmitBytes = 0L
                                 var lastEmitTime = 0L
                                 while (true) {
@@ -419,6 +448,11 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) :
                         }
                         // part.length() already includes the resumed prefix.
                         val got = part.length()
+                        if (got == 0L && read == 0L) {
+                            // An empty 2xx body must NEVER count as success —
+                            // retry (the CDN occasionally serves one under load).
+                            throw IOException("source returned an empty response (HTTP $rc)")
+                        }
                         if (fileTotal != null && fileTotal > 0 && got < fileTotal) {
                             // Connection closed early — retry (resumes) rather
                             // than surfacing a truncated file to verification.
@@ -426,7 +460,7 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) :
                                 "connection closed early (${ModelStore.sizeMb(got)} of ${ModelStore.sizeMb(fileTotal)})"
                             )
                         }
-                        return
+                        return if (fileTotal != null && fileTotal > 0 && got == fileTotal) fileTotal else got
                     }
                 }
             } finally {
@@ -475,4 +509,38 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) :
             false
         }
     }
+}
+
+/**
+ * Pure decision table for one downloaded file (unit-tested, no Android):
+ *
+ *  - exact match with the effective expected size → accept;
+ *  - server-verified transfer (verified == got) whose size differs from the
+ *    catalog → accept + persist the live size as an override (upstream drift
+ *    self-heals — this is what bricked MiniLM's card forever before);
+ *  - unknown expected size → accept + remember the learned size;
+ *  - anything else (truncated/oversized vs BOTH references) → reject with
+ *    an actionable reason;
+ *  - implausibly small files are always error pages → reject.
+ */
+internal sealed class SizeVerdict {
+    /** [overrideToPersist] != null → store it as the file's live size. */
+    class Accept(val overrideToPersist: Long?, val drift: Boolean) : SizeVerdict()
+    class Reject(val reason: String) : SizeVerdict()
+}
+
+internal fun verifyDownloadedSize(
+    got: Long,
+    expected: Long,
+    verified: Long,
+    minPlausible: Long = 256L
+): SizeVerdict = when {
+    got < minPlausible -> SizeVerdict.Reject("source returned an error page ($got B)")
+    got == expected -> SizeVerdict.Accept(null, drift = false)
+    verified > 0 && got == verified -> SizeVerdict.Accept(got, drift = true)
+    expected <= 0 -> SizeVerdict.Accept(got, drift = false)
+    else -> SizeVerdict.Reject(
+        "size mismatch (got $got B, expected $expected B" +
+            (if (verified > 0) ", server reported $verified B" else "") + ")"
+    )
 }

@@ -60,8 +60,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cbTextLayer: CheckBox
     private lateinit var cbOcr: CheckBox
     private lateinit var spEngine: Spinner
-    private lateinit var rowLang: LinearLayout
-    private lateinit var spLang: Spinner
     private lateinit var tvReadStatus: TextView
     private lateinit var tvReadResult: TextView
     private lateinit var tvPickedCards: TextView
@@ -176,7 +174,6 @@ class MainActivity : AppCompatActivity() {
 
         buildModelsTab()
         refreshHistory()
-        refreshLangSpinner()
         observeWork()
 
         // Prefill a tiny working example so first-run users can just press the button.
@@ -209,8 +206,9 @@ class MainActivity : AppCompatActivity() {
         cbTextLayer = findViewById(R.id.cb_text_layer)
         cbOcr = findViewById(R.id.cb_ocr)
         spEngine = findViewById(R.id.sp_engine)
-        rowLang = findViewById(R.id.row_lang)
-        spLang = findViewById(R.id.sp_lang)
+        // Tesseract is AUTO now (every downloaded language pack in one pass) —
+        // the per-language picker row stays hidden permanently.
+        findViewById<View>(R.id.row_lang).visibility = View.GONE
         tvReadStatus = findViewById(R.id.tv_read_status)
         tvReadResult = findViewById(R.id.tv_read_result)
         tvPickedCards = findViewById(R.id.tv_picked_cards)
@@ -314,13 +312,6 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btn_pick_read).setOnClickListener {
             pickRead.launch(arrayOf("application/pdf", "image/*"))
         }
-        spEngine.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                val engine = OcrEngine.Engine.entries[pos]
-                rowLang.visibility = if (engine == OcrEngine.Engine.TESS) View.VISIBLE else View.GONE
-            }
-            override fun onNothingSelected(p: AdapterView<*>?) {}
-        }
         findViewById<Button>(R.id.btn_read).setOnClickListener {
             val uri = pickedRead
             if (uri == null) {
@@ -332,29 +323,22 @@ class MainActivity : AppCompatActivity() {
                 OcrEngine.Engine.entries.size - 1
             )]
             if (wantOcr && engine == OcrEngine.Engine.TESS) {
+                // AUTO mode needs at least one pack — say exactly what to do.
                 val codes = ModelStore.downloadedCodes(this)
                 if (codes.isEmpty()) {
                     toast("No Tesseract pack on this device — download one in the Models tab (Common card)")
                     return@setOnClickListener
                 }
-                val sel = spLang.selectedItem as? String ?: ""
-                val code = sel.substringBefore(" —").trim()
-                ReadJobWorker.enqueue(
-                    this, uri, pickedReadKind,
-                    useText = cbTextLayer.isChecked,
-                    useOcr = wantOcr,
-                    lang = if (code in codes) code else codes.first(),
-                    engine = engine
-                )
-            } else {
-                ReadJobWorker.enqueue(
-                    this, uri, pickedReadKind,
-                    useText = cbTextLayer.isChecked,
-                    useOcr = wantOcr,
-                    lang = "eng",
-                    engine = engine
-                )
             }
+            // lang is AUTO for Tesseract (all downloaded packs, no manual pick)
+            // and ignored by the other engines.
+            ReadJobWorker.enqueue(
+                this, uri, pickedReadKind,
+                useText = cbTextLayer.isChecked,
+                useOcr = wantOcr,
+                lang = OcrEngine.AUTO_TAG,
+                engine = engine
+            )
             toast("Job queued — runs in background even if you close the app")
         }
     }
@@ -444,7 +428,6 @@ class MainActivity : AppCompatActivity() {
                     ?.removePrefix("model-dl-") ?: continue
                 workStates[code] = wi
                 touched.add(code)
-                if (wi.state.isFinished) refreshLangSpinner()
             }
             if (touched.isNotEmpty()) requestCardUpdate(touched)
         }
@@ -919,7 +902,11 @@ class MainActivity : AppCompatActivity() {
             if (b != null) {
                 for (f in b.files) {
                     val file = ModelCatalog.fileFor(this@MainActivity, b, f)
-                    if (file.exists() && f.expectedBytes > 0 && file.length() != f.expectedBytes) {
+                    // Compare against the EFFECTIVE expected size (runtime
+                    // override first, catalog constant second) so a healthy
+                    // file whose upstream size drifted is not deleted forever.
+                    val expected = ModelCatalog.effectiveBytes(this@MainActivity, b, f)
+                    if (file.exists() && expected > 0 && file.length() != expected) {
                         file.delete()
                         removed++
                     }
@@ -951,31 +938,18 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             if (b != null) {
                 b.files.forEach { ModelCatalog.fileFor(this@MainActivity, b, it).delete() }
+                // Reset learned sizes so the next download re-verifies cleanly.
+                ModelStore.clearBundleSizeOverrides(this@MainActivity, b.code)
             } else {
                 ModelStore.delete(this@MainActivity, code)
             }
             ModelStore.setDownloadStatus(this@MainActivity, code, null)
             withContext(Dispatchers.Main) {
                 toast("Deleted — re-download any time")
-                refreshLangSpinner()
                 if (b == null) buildModelsTab() // update the "N of 20 on device" line
                 requestCardUpdate(listOf(code))
             }
         }
-    }
-
-    // ── Read tab language spinner ─────────────────────────────────────────
-
-    private fun refreshLangSpinner() {
-        val codes = ModelStore.downloadedCodes(this)
-        val labels = codes.map { c ->
-            "${c} — ${ModelStore.langByCode(c).label}"
-        }.ifEmpty {
-            listOf("no packs — open Models tab → Common card")
-        }
-        spLang.adapter = ArrayAdapter(
-            this, android.R.layout.simple_spinner_dropdown_item, labels
-        )
     }
 
     // ── History tab ───────────────────────────────────────────────────────

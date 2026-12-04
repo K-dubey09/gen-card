@@ -109,7 +109,13 @@ object ModelCatalog {
             IncludedLang("English", "included — tokenizer bundled; best embedding quality")
         ),
         files = listOf(
-            BundleFile("model.onnx", "$MINILM_BASE/onnx/model_quantized.onnx", 22_973_770L),
+            // NOTE: byte counts are VERIFIED against the live source and are
+            // self-healing — if HuggingFace re-publishes a file with a different
+            // size, the downloader accepts the server-verified size and stores
+            // it as a runtime override (ModelStore.bundleSizeOverride), so a
+            // stale constant can never brick the card again (this is exactly
+            // what happened to model.onnx: the file changed by 1,400 bytes).
+            BundleFile("model.onnx", "$MINILM_BASE/onnx/model_quantized.onnx", 22_972_370L),
             BundleFile("tokenizer.json", "$MINILM_BASE/tokenizer.json", 711_661L)
         )
     )
@@ -144,12 +150,22 @@ object ModelCatalog {
     fun fileFor(ctx: Context, bundle: Bundle, f: BundleFile): File =
         File(dir(ctx, bundle), f.relPath)
 
+    /**
+     * The size this file is EXPECTED to have right now: a runtime override
+     * learned from the live server (see [ModelStore.bundleSizeOverride]) wins
+     * over the build-time catalog constant, so upstream size drift self-heals.
+     */
+    fun effectiveBytes(ctx: Context, bundle: Bundle, f: BundleFile): Long =
+        ModelStore.bundleSizeOverride(ctx, bundle.code, f.relPath).takeIf { it > 0 }
+            ?: f.expectedBytes
+
     /** Complete = every file present with the expected size (± tolerance) when known. */
     fun isComplete(ctx: Context, bundle: Bundle): Boolean =
         bundle.files.all { f ->
             val file = fileFor(ctx, bundle, f)
             if (!file.exists()) return@all false
-            if (f.expectedBytes > 0) file.length() == f.expectedBytes else file.length() > 512_000L
+            val expected = effectiveBytes(ctx, bundle, f)
+            if (expected > 0) file.length() == expected else file.length() > 512_000L
         }
 
     fun storedBytes(ctx: Context, bundle: Bundle): Long =

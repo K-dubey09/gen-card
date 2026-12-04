@@ -67,7 +67,7 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
         val kind = inputData.getString(KEY_KIND) ?: "pdf" // pdf | image
         val useText = inputData.getBoolean(KEY_TEXT_LAYER, true)
         val useOcr = inputData.getBoolean(KEY_OCR, true)
-        val lang = inputData.getString(KEY_LANG) ?: "eng"
+        val lang = inputData.getString(KEY_LANG) ?: OcrEngine.AUTO_TAG
         val engineId = inputData.getString(KEY_ENGINE) ?: OcrEngine.Engine.PPOCR.id
         val engine = OcrEngine.Engine.entries.firstOrNull { it.id == engineId } ?: OcrEngine.Engine.PPOCR
         val width = inputData.getInt(KEY_WIDTH, 1240)
@@ -83,10 +83,14 @@ class ReadJobWorker(ctx: Context, params: WorkerParameters) :
             val sb = StringBuilder()
             sb.append("GenCard Mobile — local text extraction\n")
             sb.append("Input: $rawName ($kind)\n")
+            // Tesseract AUTO reads EVERY downloaded language pack in one pass;
+            // show the resolved set so the output documents its own provenance.
+            val tessResolved = if (engine == OcrEngine.Engine.TESS)
+                OcrEngine.resolvedTessTag(ctx) ?: "no packs downloaded" else null
             val mode = listOf(
                 if (useText) "text layer" else null,
                 if (useOcr) "OCR [${engine.label}" +
-                    (if (engine == OcrEngine.Engine.TESS) ": $lang]" else "]") else null
+                    (if (engine == OcrEngine.Engine.TESS) ": auto — $tessResolved]" else "]") else null
             ).filterNotNull().joinToString(" + ")
             sb.append("Mode: $mode\n")
             sb.append("=".repeat(60)).append("\n\n")
